@@ -23,19 +23,21 @@ open frame.png
 ./clocksim --alarm ring --time 7:00          # alarm screen (bell)
 ./clocksim --alarm listen --time 7:00        # listening pause (mic + level)
 ./clocksim --alarm ring --flash 0.8          # lightning flash on a thunder day
+./clocksim --forecast                        # the 7-day forecast screen (sample week)
 ./clocksim --sheet && open day.png           # 12 times of day side by side
 
 # Animated GIFs (open in Safari or Preview). --ms picks the moment the
 # animation clock starts; meteors and birds happen at set times:
 ./clocksim --time 21:30 --sky clear --ms 1000 --gif night.gif --seconds 25
 ./clocksim --time 10:15 --ms 38500 --gif day.gif --seconds 25
+./clocksim --time 12:30:27 --gif slide.gif --seconds 21   # forecast slides in at :30, out at :45
 
 ./clocksim --melody 2026-12-21 && open alarm-2026-12-21.wav
 ./clocksim --melody 2026-12-21 --rainy       # same tune with thunder intro
 ```
 
 Sky values: `clear partly cloudy fog rain storm snow`. `--rain 60` sets the
-chance of rain (40 % or more switches the icon to rain). `--ms 500` moves the
+chance of rain (30 % or more switches the icon to rain). `--ms 500` moves the
 animation clock (sun rays, rain drops, bell swing, stars, meteors, birds).
 
 ## Iterating on the design

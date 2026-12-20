@@ -5,6 +5,8 @@
 //   ./clocksim --time 7:30 --temp 58 --low 44 --high 71 --sky rain --rain 60
 //   ./clocksim --alarm ring     (or listen) show the alarm screens
 //   ./clocksim --date 2026-12-25 --time 9:05
+//   ./clocksim --forecast       the 7-day forecast screen
+//   ./clocksim --time 10:15:27 --gif slide.gif --seconds 15   clock -> forecast -> clock
 //   ./clocksim --sunrise 6:34 --sunset 20:36   a summer day
 //   ./clocksim --night          preview with the schedule's brightness (dim 11pm-7am)
 //   ./clocksim --sheet          day.png: 12 times of day side by side
@@ -71,9 +73,9 @@ static Sky parseSky(const char *s) {
 }
 
 static void setTime(ClockState &st, const char *hhmm) {
-  int h = 0, m = 0;
-  if (sscanf(hhmm, "%d:%d", &h, &m) < 1) { fprintf(stderr, "bad --time\n"); exit(1); }
-  st.hour = h; st.minute = m; st.second = 0; st.timeValid = true;
+  int h = 0, m = 0, sec = 0;
+  if (sscanf(hhmm, "%d:%d:%d", &h, &m, &sec) < 1) { fprintf(stderr, "bad --time\n"); exit(1); }
+  st.hour = h; st.minute = m; st.second = sec; st.msOfSecond = 0; st.timeValid = true;
 }
 
 int main(int argc, char **argv) {
@@ -92,6 +94,14 @@ int main(int argc, char **argv) {
   st.sunriseMin = 7 * 60 + 23;  // San Antonio, Dec 20
   st.sunsetMin = 17 * 60 + 39;
   st.sunKnown = true;
+  // a sample week for the forecast screen (today first)
+  {
+    struct { float lo, hi; Sky sky; } wk[7] = {
+      {53, 65, Sky::Fog}, {48, 70, Sky::Clear}, {51, 73, Sky::PartlyCloudy}, {58, 69, Sky::Rain},
+      {55, 62, Sky::Storm}, {44, 59, Sky::Cloudy}, {41, 63, Sky::Clear}};
+    st.forecastDays = 7;
+    for (int i = 0; i < 7; i++) st.forecast[i] = {(st.weekday + i) % 7, wk[i].lo, wk[i].hi, wk[i].sky};
+  }
 
   bool night = false, sheet = false, rainy = false;
   std::string out = "frame.png", melodyDate, gifPath;
@@ -111,13 +121,14 @@ int main(int argc, char **argv) {
       d.tm_year -= 1900; d.tm_mon -= 1; d.tm_hour = 12;
       mktime(&d);
       st.weekday = d.tm_wday; st.month = d.tm_mon + 1; st.day = d.tm_mday;
+      for (int k = 0; k < st.forecastDays; k++) st.forecast[k].weekday = (st.weekday + k) % 7;
     }
     else if (a == "--temp") st.tempNow = atof(next());
     else if (a == "--low") st.tempLow = atof(next());
     else if (a == "--high") st.tempHigh = atof(next());
     else if (a == "--sky") st.sky = parseSky(next());
     else if (a == "--wmo") st.sky = skyFromWmo(atoi(next()), st.precipChance);
-    else if (a == "--rain") { st.precipChance = atoi(next()); if (st.precipChance >= 40) st.sky = skyFromWmo(3, st.precipChance); }
+    else if (a == "--rain") { st.precipChance = atoi(next()); if (st.precipChance >= 30) st.sky = skyFromWmo(3, st.precipChance); }
     else if (a == "--ms") st.millis = (uint32_t)atol(next());
     else if (a == "--alarm") {
       const char *v = next();
@@ -136,6 +147,7 @@ int main(int argc, char **argv) {
       st.sunriseMin = h * 60 + m;
       st.sunKnown = true;
     }
+    else if (a == "--forecast") { st.second = 33; }   // a moment when the 7-day screen is showing
     else if (a == "--night") night = true;
     else if (a == "--rainy") rainy = true;
     else if (a == "--flash") st.flash = atof(next());
@@ -147,6 +159,13 @@ int main(int argc, char **argv) {
     else if (a == "--melody") melodyDate = next();
     else if (a == "--out" || a == "-o") out = next();
     else { fprintf(stderr, "unknown option %s (see top of sim.cpp)\n", a.c_str()); return 1; }
+  }
+
+  // today's row of the forecast matches the clock screen
+  if (st.forecastDays > 0) {
+    st.forecast[0].low = st.tempLow;
+    st.forecast[0].high = st.tempHigh;
+    st.forecast[0].sky = st.sky;
   }
 
   // ---- melody to WAV
@@ -198,7 +217,7 @@ int main(int argc, char **argv) {
       setTime(st, shots[i].t);
       st.alarm = shots[i].a;
       st.micLevel = 0.6f;
-      renderClock(fb, st, sch);
+      renderScreen(fb, st, sch);
       int m = st.hour * 60 + st.minute;
       float b = (night && st.alarm == AlarmPhase::Off) ? perceived(sch.brightness(m)) : 1.0f;
       paintLeds(img, W, gap + (i % cols) * (tile + gap), gap + (i / cols) * (tile + gap), fb, b);
@@ -224,7 +243,8 @@ int main(int argc, char **argv) {
       st.millis = ms0 + dms;
       int sec = (sec0 + dms / 1000) % 86400;
       st.hour = sec / 3600; st.minute = (sec / 60) % 60; st.second = sec % 60;
-      renderClock(fb, st, sch);
+      st.msOfSecond = dms % 1000;
+      renderScreen(fb, st, sch);
       int m = st.hour * 60 + st.minute;
       float b = (night && st.alarm == AlarmPhase::Off) ? perceived(sch.brightness(m)) : 1.0f;
       paintLeds(img, W, 0, 0, fb, b);
@@ -236,7 +256,7 @@ int main(int argc, char **argv) {
   }
 
   // ---- single frame
-  renderClock(fb, st, sch);
+  renderScreen(fb, st, sch);
   int m = st.hour * 60 + st.minute;
   float b = (night && st.alarm == AlarmPhase::Off) ? perceived(sch.brightness(m)) : 1.0f;
   int W = 64 * kCell, H = 64 * kCell;

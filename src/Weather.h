@@ -9,6 +9,10 @@ struct WeatherData {
   int wmoToday = 0;       // daily weather code
   int precipChance = 0;   // % max today
   int sunriseMin = 0, sunsetMin = 0;  // local minutes after midnight
+
+  // 7-day forecast, index 0 = today
+  int days = 0;
+  struct Day { int weekday; float low, high; int wmo, precipChance; } day[7];
 };
 
 // Blocking HTTPS fetch (~1 s). Returns true and fills `out` on success.

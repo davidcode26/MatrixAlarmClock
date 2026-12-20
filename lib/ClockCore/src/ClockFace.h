@@ -9,10 +9,17 @@ enum class Sky : uint8_t { Clear, PartlyCloudy, Cloudy, Fog, Rain, Storm, Snow }
 
 enum class AlarmPhase : uint8_t { Off, Ringing, Listening };
 
+struct ForecastDay {
+  int weekday;      // 0 = Sunday
+  float low, high;  // deg F
+  Sky sky;
+};
+
 struct ClockState {
   // Time (local)
   bool timeValid = false;
   int hour = 0, minute = 0, second = 0;
+  int msOfSecond = 0;           // 0-999, for smooth screen transitions
   int weekday = 0;              // 0 = Sunday
   int month = 1, day = 1;
   uint32_t millis = 0;          // free-running ms, drives animations
@@ -26,6 +33,10 @@ struct ClockState {
   int sunsetMin = 17 * 60 + 40;
   bool sunKnown = false;        // true once the forecast has given today's sunrise/sunset
 
+  // 7-day forecast (index 0 = today)
+  int forecastDays = 0;
+  ForecastDay forecast[7];
+
   // Alarm
   AlarmPhase alarm = AlarmPhase::Off;
   float micLevel = 0;           // 0..1 while listening
@@ -35,7 +46,19 @@ struct ClockState {
 // Turns an Open-Meteo / WMO weather code + rain chance into an icon.
 Sky skyFromWmo(int wmoCode, int precipChance);
 
-// Draws the full frame. Brightness is applied by the panel, not here.
+// Draws the clock face. Brightness is applied by the panel, not here.
 void renderClock(Framebuffer &fb, const ClockState &st, const Schedule &sch);
+
+// Draws the 7-day forecast screen.
+void renderForecast(Framebuffer &fb, const ClockState &st);
+
+// How far the forecast screen has slid in: 0 = clock only, 1 = forecast only.
+// It shows from :30 to :45 of every minute while awake (not at night, not
+// during the alarm, and only once a forecast has arrived).
+float forecastSlide(const ClockState &st, const Schedule &sch);
+
+// Draws whatever is on screen now: the clock, the forecast, or the slide
+// between them. The firmware and the simulator both call this.
+void renderScreen(Framebuffer &fb, const ClockState &st, const Schedule &sch);
 
 }  // namespace cc

@@ -371,23 +371,64 @@ void drawBirds(Framebuffer &fb, uint32_t ms) {
     if (wing == -1) { px(-1, -1, body); px(1, -1, body); }
   }
 }
+
+// ------------------------------------------------------- forecast screen icons
+// Small (9x8) versions of the weather icons for the 7-day list.
+void drawMiniIcon(Framebuffer &fb, float ox, float oy, Sky sky) {
+  const RGB cloud(205, 215, 230), shade(120, 130, 150), dark(140, 145, 165), darkShade(75, 80, 100);
+  switch (sky) {
+    case Sky::Clear:
+      for (int i = 0; i < 8; i++) {
+        float a = i * kPi / 4;
+        fb.line(ox + 4.5f + cosf(a) * 3.0f, oy + 4 + sinf(a) * 3.0f, ox + 4.5f + cosf(a) * 3.9f, oy + 4 + sinf(a) * 3.9f,
+                0.9f, kSun, 0.85f);
+      }
+      fb.disc(ox + 4.5f, oy + 4, 2.1f, kSun);
+      break;
+    case Sky::PartlyCloudy:
+      fb.disc(ox + 6.0f, oy + 2.6f, 2.0f, kSun);
+      drawCloud(fb, ox - 0.5f, oy + 2.3f, 0.5f, cloud, shade);
+      break;
+    case Sky::Cloudy:
+      drawCloud(fb, ox - 0.3f, oy + 1.2f, 0.58f, cloud, shade);
+      break;
+    case Sky::Fog:
+      for (int i = 0; i < 3; i++) fb.line(ox + 0.5f + (i % 2), oy + 1.5f + i * 2.5f, ox + 8.5f - (i % 2), oy + 1.5f + i * 2.5f, 1.0f, RGB(160, 170, 190));
+      break;
+    case Sky::Rain:
+      drawCloud(fb, ox - 0.3f, oy + 0.4f, 0.52f, RGB(175, 185, 205), RGB(90, 100, 125));
+      for (int i = 0; i < 3; i++) fb.line(ox + 2.0f + i * 2.5f + 0.6f, oy + 5.6f, ox + 2.0f + i * 2.5f, oy + 7.6f, 1.0f, kRain);
+      break;
+    case Sky::Storm:
+      drawCloud(fb, ox - 0.3f, oy + 0.4f, 0.52f, dark, darkShade);
+      fb.triangle(ox + 5.2f, oy + 4.2f, ox + 2.8f, oy + 6.6f, ox + 4.8f, oy + 6.6f, kBolt);
+      fb.triangle(ox + 4.0f, oy + 6.2f, ox + 6.0f, oy + 6.2f, ox + 3.6f, oy + 8.6f, kBolt);
+      break;
+    case Sky::Snow:
+      drawCloud(fb, ox - 0.3f, oy + 0.4f, 0.52f, cloud, shade);
+      for (int i = 0; i < 3; i++) fb.set((int)(ox + 2 + i * 2.5f), (int)(oy + 6 + (i % 2)), kSnow);
+      break;
+  }
+}
 }  // namespace
 
 // ---------------------------------------------------------------- public API
+// Rain icon when rain is likely enough to matter:
+//  - a chance of rain of kRainChance % or more (peak hourly chance for the day), or
+//  - real rain in the forecast code (61-67 rain, 80-82 showers).
+// Drizzle codes (51-57) alone count as cloudy: they are often a stray hour of mist.
+static const int kRainChance = 30;
+
 Sky skyFromWmo(int code, int precip) {
-  Sky s;
-  if (code == 0) s = Sky::Clear;
-  else if (code <= 2) s = Sky::PartlyCloudy;
-  else if (code == 3) s = Sky::Cloudy;
-  else if (code == 45 || code == 48) s = Sky::Fog;
-  else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) s = Sky::Rain;
-  else if ((code >= 71 && code <= 77) || code == 85 || code == 86) s = Sky::Snow;
-  else if (code >= 95) s = Sky::Storm;
-  else s = Sky::Cloudy;
-  // A good chance of rain wins over a dry-looking sky.
-  if (precip >= 40 && (s == Sky::Clear || s == Sky::PartlyCloudy || s == Sky::Cloudy || s == Sky::Fog))
-    s = Sky::Rain;
-  return s;
+  if (code >= 95) return Sky::Storm;
+  bool snow = (code >= 71 && code <= 77) || code == 85 || code == 86;
+  if (snow) return Sky::Snow;
+  bool rain = (code >= 61 && code <= 67) || (code >= 80 && code <= 82);
+  if (rain || precip >= kRainChance) return Sky::Rain;
+  if (code == 0) return Sky::Clear;
+  if (code <= 2) return Sky::PartlyCloudy;
+  if (code == 45 || code == 48) return Sky::Fog;
+  return Sky::Cloudy;  // 3 overcast, 51-57 drizzle, anything else
 }
 
 void renderClock(Framebuffer &fb, const ClockState &st, const Schedule &base) {
@@ -546,6 +587,74 @@ void renderClock(Framebuffer &fb, const ClockState &st, const Schedule &base) {
     x = drawText(fb, x, y, date, RGB(185, 185, 200)) - 1 + gap;
     drawText(fb, x, y, time, timeCol);
   }
+}
+
+// ------------------------------------------------------------ forecast screen
+// Seven rows of 9 px: day, icon, low, a bar placing the day's range within
+// the week's, high. Today's row is highlighted.
+void renderForecast(Framebuffer &fb, const ClockState &st) {
+  fb.clear();
+  if (st.forecastDays <= 0) return;
+  static const char *kDays[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+  int n = st.forecastDays > 7 ? 7 : st.forecastDays;
+  float wkLo = 1e9f, wkHi = -1e9f;
+  for (int i = 0; i < n; i++) {
+    wkLo = fminf(wkLo, st.forecast[i].low);
+    wkHi = fmaxf(wkHi, st.forecast[i].high);
+  }
+  if (wkHi - wkLo < 1) wkHi = wkLo + 1;
+  const int barX0 = 32, barX1 = 50;
+  for (int i = 0; i < n; i++) {
+    const ForecastDay &d = st.forecast[i];
+    int y0 = 1 + i * 9;
+    if (i == 0) fb.fillRect(0, y0 - 1, 64, 9, RGB(45, 45, 70));  // today
+    char buf[8];
+    drawText(fb, 1, y0 + 2, kDays[(d.weekday % 7 + 7) % 7], i == 0 ? RGB(255, 190, 90) : RGB(220, 140, 60));
+    drawMiniIcon(fb, 13, y0, d.sky);
+    snprintf(buf, sizeof(buf), "%d", (int)lroundf(d.low));
+    drawText(fb, 30 - textWidth(buf), y0 + 2, buf, tempColor(d.low));
+    // weekly range bar: dim track, coloured span for this day
+    fb.hline(barX0, y0 + 4, barX1 - barX0 + 1, RGB(35, 35, 45));
+    int a = barX0 + (int)lroundf((d.low - wkLo) / (wkHi - wkLo) * (barX1 - barX0));
+    int b = barX0 + (int)lroundf((d.high - wkLo) / (wkHi - wkLo) * (barX1 - barX0));
+    if (b <= a) b = a + 1;
+    for (int x = a; x <= b; x++) {
+      float f = wkLo + (wkHi - wkLo) * (x - barX0) / (float)(barX1 - barX0);
+      RGB c = tempColor(f);
+      fb.set(x, y0 + 4, c);
+      fb.set(x, y0 + 3, scale(c, 0.45f));
+      fb.set(x, y0 + 5, scale(c, 0.45f));
+    }
+    snprintf(buf, sizeof(buf), "%d", (int)lroundf(d.high));
+    drawText(fb, 63 - textWidth(buf), y0 + 2, buf, tempColor(d.high));
+  }
+}
+
+float forecastSlide(const ClockState &st, const Schedule &sch) {
+  if (!st.timeValid || st.forecastDays <= 0 || st.alarm != AlarmPhase::Off) return 0;
+  if (sch.isNight(st.hour * 60 + st.minute)) return 0;
+  const float kShowAt = 30, kShowFor = 15, kSlide = 0.7f;  // seconds
+  float s = st.second + st.msOfSecond / 1000.0f;
+  if (s < kShowAt || s >= kShowAt + kShowFor) return 0;
+  float in = (s - kShowAt) / kSlide, out = (kShowAt + kShowFor - s) / kSlide;
+  float p = fminf(1.0f, fminf(in, out));
+  return p < 0 ? 0 : p;
+}
+
+void renderScreen(Framebuffer &fb, const ClockState &st, const Schedule &sch) {
+  float p = forecastSlide(st, sch);
+  if (p <= 0) { renderClock(fb, st, sch); return; }
+  if (p >= 1) { renderForecast(fb, st); return; }
+  static Framebuffer clockFb, fcFb;
+  renderClock(clockFb, st, sch);
+  renderForecast(fcFb, st);
+  float e = p < 0.5f ? 4 * p * p * p : 1 - powf(-2 * p + 2, 3) / 2;  // ease in-out
+  int off = (int)lroundf(e * 64);
+  for (int y = 0; y < 64; y++)
+    for (int x = 0; x < 64; x++) {
+      int sx = x + off;
+      fb.set(x, y, sx < 64 ? clockFb.get(sx, y) : fcFb.get(sx - 64, y));
+    }
 }
 
 }  // namespace cc

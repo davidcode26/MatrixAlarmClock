@@ -24,10 +24,16 @@ Seengreat **RGB Matrix HUB75 S3** board (ESP32-S3).
 - **Hour labels** at wake-up (7), bedtime (11) and noon (12). Sunset is
   labelled on the whole-hour tick just before it (sunset at 5:39 shows a "5").
 - **Weather for San Antonio:** an icon for today (sun or moon, partly cloudy,
-  cloudy, fog, rain, storm, snow; a 40 %+ chance of rain shows rain), the
+  cloudy, fog, rain, storm, snow). Rain shows when the chance is 30 % or more
+  or real rain is forecast; drizzle alone shows as cloudy, the
   current temperature coloured from purple (cold) to red (hot), and a bar from
   today's low to high with a pointer at the current temperature.
 - **Bottom line:** day, date and time, e.g. `SUN 12/20 12:23`.
+- **7-day forecast:** for 15 seconds every minute (from :30 to :45), the clock
+  slides off to the left and the week's forecast slides in. Each row shows
+  the day, a weather icon, the low, a bar placing that day's range within the
+  week's, and the high, with today highlighted. It shows only between 7 am
+  and 11 pm, never at night or while the alarm is ringing.
 - **Background animation, behind everything:** twinkling stars and an
   occasional meteor after sunset; small flocks of birds now and then while the
   sun is up. The sun's rays turn slowly, rain falls, fog drifts.
@@ -85,6 +91,8 @@ and any day's alarm tune as a WAV:
 ```sh
 cd sim && make
 ./clocksim --time 7:35 --sky rain && open frame.png
+./clocksim --forecast && open frame.png          # the 7-day screen
+./clocksim --time 12:30:27 --gif slide.gif --seconds 21   # clock -> forecast -> clock
 ./clocksim --time 21:30 --sky clear --ms 1000 --gif night.gif --seconds 25
 ./clocksim --melody 2026-12-21 --rainy && open alarm-2026-12-21-rainy.wav
 ```
@@ -96,7 +104,7 @@ cd sim && make
 | To change | Edit |
 |---|---|
 | Wake and bed times, alarm days, ring colours, brightness | `lib/ClockCore/src/Schedule.h` |
-| Screen layout, icons, stars, meteors, birds | `lib/ClockCore/src/ClockFace.cpp` |
+| Screen layout, icons, stars, meteors, birds, forecast screen and its timing | `lib/ClockCore/src/ClockFace.cpp` (`renderForecast`, `forecastSlide`) |
 | Digits and letters | `lib/ClockCore/src/Font3x5.h` |
 | Melody and thunder | `lib/ClockCore/src/Melody.cpp` |
 | How much talking turns the alarm off | `lib/ClockCore/src/VoiceDetector.h` |

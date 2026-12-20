@@ -9,6 +9,7 @@
 //    Speak for about a second in a pause between phrases, or press the wheel,
 //    to turn it off.
 //  * Time from the internet (NTP), kept in the PCF85063 RTC for outages.
+//  * 7-day forecast slides in for 15 s every minute while awake (7 am-11 pm).
 //
 // Routine and colours: lib/ClockCore/src/Schedule.h
 // Drawing:             lib/ClockCore/src/ClockFace.cpp (preview with sim/)
@@ -185,6 +186,9 @@ void loop() {
     if (haveTime) {
       st.hour = t.tm_hour; st.minute = t.tm_min; st.second = t.tm_sec;
       st.weekday = t.tm_wday; st.month = t.tm_mon + 1; st.day = t.tm_mday;
+      struct timeval tv;
+      gettimeofday(&tv, nullptr);
+      st.msOfSecond = tv.tv_usec / 1000;
     }
     st.millis = ms;
     st.weatherValid = weather.valid;
@@ -199,13 +203,18 @@ void loop() {
         st.sunsetMin = weather.sunsetMin;
         st.sunKnown = true;
       }
+      st.forecastDays = weather.days;
+      for (int i = 0; i < weather.days; i++) {
+        const WeatherData::Day &d = weather.day[i];
+        st.forecast[i] = {d.weekday, d.low, d.high, cc::skyFromWmo(d.wmo, d.precipChance)};
+      }
     }
     st.alarm = alarm_audio::phase();
     st.micLevel = alarm_audio::micLevel();
     st.flash = alarm_audio::flash();
 
     uint32_t t0 = micros();
-    cc::renderClock(frame, st, schedule);
+    cc::renderScreen(frame, st, schedule);  // clock, 7-day forecast, or the slide between
     uint32_t t1 = micros();
     pushFrame();
     uint32_t t2 = micros();
