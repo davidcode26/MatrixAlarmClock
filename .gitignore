@@ -10,3 +10,4 @@ include/secrets.h
 sim/clocksim
 sim/*.png
 sim/*.wav
+sim/*.gif

@@ -1,82 +1,135 @@
 # MatrixAlarmClock
 
-Bedroom alarm and weather clock on a Seengreat **RGB Matrix HUB75 S3** board
-with a 64x64 HUB75 panel.
+A bedroom alarm and weather clock on a 64×64 RGB LED panel, driven by a
+Seengreat **RGB Matrix HUB75 S3** board (ESP32-S3).
+
+[![Narrated demo video](docs/demo-thumbnail.jpg)](docs/demo.mp4)
+
+*Click the picture for a 40-second narrated tour ([docs/demo.mp4](docs/demo.mp4)).*
 
 ## What it shows
 
-- **Rounded-square ring = 24 hours.** Noon at the top, midnight at the bottom,
-  time moving clockwise, inside a 1 px black frame. Colours: sleep (indigo,
-  11 pm-7 am), morning (orange, 7 am until sunrise), day (blue, sunrise to
-  sunset), evening (pink, sunset to 11 pm). Sunrise and sunset come from the
-  forecast and are marked with a small gold half-sun. The current part of the
-  day is bright, the rest dim. A bright white pointer marks now. Labels: 7
-  (wake), the hour before sunset, 11 (bed) and 12.
-- **Weather (San Antonio)**: icon for today (sun or moon, partly cloudy,
-  cloudy, fog, rain, storm, snow). A 40 %+ chance of rain shows the rain icon.
-  Current temperature, coloured from purple (cold) to red (hot). Bar from
+![The clock face through the day, rendered by the simulator](docs/clock-faces.png)
+
+- **Rounded-square ring = 24 hours.** Noon at the top, midnight at the
+  bottom, time moving clockwise, inside a 1-pixel black frame.
+  - Indigo: sleep (11 pm to 7 am)
+  - Orange: wake-up (7 am until sunrise)
+  - Blue: daylight (sunrise to sunset)
+  - Pink: evening (sunset to 11 pm)
+
+  The part of the day you're in is bright, the rest dim. Small gold
+  half-suns mark today's sunrise and sunset. A bright white pointer cuts
+  across the frame and ring at the current time.
+- **Hour labels** at wake-up (7), bedtime (11) and noon (12). Sunset is
+  labelled on the whole-hour tick just before it (sunset at 5:39 shows a "5").
+- **Weather for San Antonio:** an icon for today (sun or moon, partly cloudy,
+  cloudy, fog, rain, storm, snow; a 40 %+ chance of rain shows rain), the
+  current temperature coloured from purple (cold) to red (hot), and a bar from
   today's low to high with a pointer at the current temperature.
-- Small digital time at the bottom.
-- **Background:** twinkling stars and an occasional meteor after sunset;
-  little birds flying across now and then while the sun is up. They pass
-  behind everything else.
+- **Bottom line:** day, date and time, e.g. `SUN 12/20 12:23`.
+- **Background animation, behind everything:** twinkling stars and an
+  occasional meteor after sunset; small flocks of birds now and then while the
+  sun is up. The sun's rays turn slowly, rain falls, fog drifts.
 
 ## Behaviour
 
-- Brightness 255 from 7:00 am to 11:00 pm, dim (12) overnight. Any wheel press
-  at night lights the screen fully for 30 s.
-- **7:00 alarm, every day.** A different melody each day: the date picks the
-  key, scale, tempo, chords, rhythm and instrument. On rainy days each phrase
-  opens with rolling thunder and the screen flashes like lightning.
-  It plays a phrase, pauses 3.5 s to listen, then plays again a little louder.
-  **To turn it off:** talk for about a second during a pause ("okay, I'm up"),
-  or press the scroll wheel. It gives up after 30 minutes.
-- Time comes from the internet and is stored in the PCF85063 clock chip (in
-  UTC, daylight saving handled automatically). With a backup battery it keeps
-  time through power and internet outages.
+- **Brightness** is full from 7 am to 11 pm and dim overnight. Pressing the
+  scroll wheel at night lights the screen for 30 seconds.
+- **7:00 alarm, every day.** The melody is different every day: the date
+  picks the key, scale, tempo, chords, rhythm and instrument. On days with
+  rain in the forecast, each phrase opens with rolling thunder and the screen
+  flashes like lightning. It plays a phrase, pauses 3.5 s to listen, then
+  plays again a little louder.
+- **Turning the alarm off:** talk for about a second during a pause ("okay,
+  I'm up"); the microphones detect voice, not specific words. Or press the
+  scroll wheel. It gives up after 30 minutes.
+- **Time** comes from the internet (NTP) and is stored in the PCF85063 clock
+  chip in UTC, with daylight saving applied automatically. With a backup
+  battery it keeps time through power cuts and internet outages.
+- **Weather** comes from [Open-Meteo](https://open-meteo.com) (free, no API
+  key). It refreshes every 15 minutes in the background, so the display never
+  pauses for it.
+- **Display:** the panel refreshes at about 145 Hz, and the picture animates
+  at 30 frames per second.
+
+## Hardware
+
+- Seengreat RGB Matrix HUB75 S3: ESP32-S3-WROOM-1-N16R8, ES8311 speaker
+  codec, ES7210 microphone ADC with two microphones, NS4150 amplifier,
+  PCF85063 RTC, PCA9557 I/O expander for the scroll wheel
+- 64×64 HUB75 panel (1/32 scan) and a small speaker
+- A 5 V supply on the panel's power connector, and an RTC backup battery
+
+All pins and I2C addresses are in [`include/board_pins.h`](include/board_pins.h),
+taken from Seengreat's manual and schematic and confirmed by the board's I2C
+scan.
 
 ## Setup
 
-1. Put your Wi-Fi name and password in `include/secrets.h`.
-2. Build and upload with PlatformIO.
-3. Open the serial monitor (115200). At boot it prints an I2C scan; you should
-   see the ES8311, PCA9557, ES7210 and PCF85063.
+1. Copy `include/secrets.example.h` to `include/secrets.h` and put your Wi-Fi
+   name and password in it. `secrets.h` is in `.gitignore` and never
+   committed.
+2. Build and upload with [PlatformIO](https://platformio.org) (`pio run -t upload`).
+3. Open the serial monitor at 115200 baud. At boot it prints an I2C scan
+   (ES8311 0x18, PCA9557 0x19, ES7210 0x40, PCF85063 0x51) and the panel's
+   refresh rate. Every 30 seconds it prints how long frames take to draw.
+
+## Previewing on a Mac
+
+The drawing, melody and voice-detection code is plain C++ in
+`lib/ClockCore`, shared by the firmware and a desktop simulator. The
+simulator renders the exact picture the panel shows as a PNG or animated GIF,
+and any day's alarm tune as a WAV:
+
+```sh
+cd sim && make
+./clocksim --time 7:35 --sky rain && open frame.png
+./clocksim --time 21:30 --sky clear --ms 1000 --gif night.gif --seconds 25
+./clocksim --melody 2026-12-21 --rainy && open alarm-2026-12-21-rainy.wav
+```
+
+[`sim/README.md`](sim/README.md) lists all the options.
 
 ## Changing things
 
 | To change | Edit |
 |---|---|
-| Wake / bed times, alarm days, colours, brightness | `lib/ClockCore/src/Schedule.h` |
-| Screen design | `lib/ClockCore/src/ClockFace.cpp` (preview with `sim/`) |
+| Wake and bed times, alarm days, ring colours, brightness | `lib/ClockCore/src/Schedule.h` |
+| Screen layout, icons, stars, meteors, birds | `lib/ClockCore/src/ClockFace.cpp` |
+| Digits and letters | `lib/ClockCore/src/Font3x5.h` |
 | Melody and thunder | `lib/ClockCore/src/Melody.cpp` |
-| How much talking stops the alarm | `lib/ClockCore/src/VoiceDetector.h` |
-| Listening pause, volume steps, 30-min limit | `src/AlarmAudio.cpp` |
+| How much talking turns the alarm off | `lib/ClockCore/src/VoiceDetector.h` |
+| Listening pause, volume steps, 30-minute limit | `src/AlarmAudio.cpp` |
+| Weather location | `src/Weather.cpp` (latitude/longitude in the URL) |
+| Panel refresh target, animation frame rate | `src/main.cpp` (`kMinRefreshHz`, `kFrameMs`) |
 | Pins and chip addresses | `include/board_pins.h` |
 
 ## Files
 
 ```
-include/board_pins.h     pin map from the Seengreat manual + schematic
-include/secrets.h        Wi-Fi (not committed to git)
-lib/ClockCore/           drawing, schedule, melody, voice detection (plain C++,
-                         shared with the Mac simulator)
-src/main.cpp             loop: time, weather, wheel, alarm trigger, display
-src/Board.*              I2C, PCA9557 expander, audio power, ES8311 + ES7210
-src/AlarmAudio.*         melody playback + listening, on its own core
-src/Rtc.*                PCF85063 clock chip
-src/Weather.*            Open-Meteo forecast (no API key)
-sim/                     Mac simulator: PNG frames and WAV melodies
+include/board_pins.h       pin map from the Seengreat manual and schematic
+include/secrets.h          Wi-Fi (not committed; see secrets.example.h)
+lib/ClockCore/             drawing, schedule, melody, voice detection
+                           (plain C++, shared with the simulator)
+src/main.cpp               main loop: time, weather, wheel, alarm, display
+src/Board.*                I2C, PCA9557 expander, audio power, ES8311 + ES7210
+src/AlarmAudio.*           melody playback and listening, on its own core
+src/Rtc.*                  PCF85063 clock chip
+src/Weather.*              Open-Meteo forecast
+sim/                       Mac/Linux simulator: PNG, GIF and WAV output
+docs/                      demo video and pictures for this README
 ```
 
-## Not yet tested on the hardware
+## Notes
 
-The code has not run on the board yet. Things to check on first boot:
-
-- The I2C scan finds the PCA9557 expander (its address isn't documented).
-- Audio power: the expander's IO5 is driven HIGH to enable the audio section.
-  If there is no sound, this polarity is the first thing to flip
-  (`board::begin()` in `src/Board.cpp`).
-- The mic level meter moves when you talk during a listening pause. If the
-  alarm stops too easily or not at all, adjust `snrRatio` or
-  `voiceMsToTrigger` in `VoiceDetector.h`.
-- Wheel keys are assumed to read low when pressed.
+- The panel refresh target trades a little precision in the dimmest colours
+  for less flicker. Raising it above 120 makes faint night-time detail (like
+  dim stars) disappear at night brightness. The refresh rate can't be switched
+  between day and night, because this version of the display library doesn't
+  free its DMA channel when the display is restarted.
+- The alarm's voice detection checks for speech-like sound in the pauses
+  between phrases. It doesn't recognise words. Espressif's offline ESP-SR
+  engine could add fixed command phrases later.
+- The narration in the demo video was made with the open-source Kokoro
+  text-to-speech model.
