@@ -6,6 +6,9 @@
 //   ./clocksim --alarm ring     (or listen) show the alarm screens
 //   ./clocksim --date 2026-12-25 --time 9:05
 //   ./clocksim --forecast       the 7-day forecast screen
+//   ./clocksim --season halloween --time 21:00   one holiday theme (see Seasons.h for names)
+//   ./clocksim --seasons        seasons.png: every theme, day and night
+//   ./clocksim --season-tour tour.gif            every theme for 3 s each
 //   ./clocksim --time 10:15:27 --gif slide.gif --seconds 15   clock -> forecast -> clock
 //   ./clocksim --sunrise 6:34 --sunset 20:36   a summer day
 //   ./clocksim --night          preview with the schedule's brightness (dim 11pm-7am)
@@ -85,7 +88,7 @@ int main(int argc, char **argv) {
   struct tm lt = *localtime(&now);
   st.timeValid = true;
   st.hour = lt.tm_hour; st.minute = lt.tm_min; st.second = lt.tm_sec;
-  st.weekday = lt.tm_wday; st.month = lt.tm_mon + 1; st.day = lt.tm_mday;
+  st.weekday = lt.tm_wday; st.year = lt.tm_year + 1900; st.month = lt.tm_mon + 1; st.day = lt.tm_mday;
   st.millis = 1234;
   st.weatherValid = true;
   st.tempNow = 63; st.tempLow = 48; st.tempHigh = 74;
@@ -103,7 +106,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 7; i++) st.forecast[i] = {(st.weekday + i) % 7, wk[i].lo, wk[i].hi, wk[i].sky};
   }
 
-  bool night = false, sheet = false, rainy = false;
+  bool night = false, sheet = false, rainy = false, seasonsSheet = false;
+  std::string seasonTour;
   std::string out = "frame.png", melodyDate, gifPath;
   float gifSeconds = 20;
   int gifFps = 12;
@@ -120,7 +124,7 @@ int main(int argc, char **argv) {
       if (sscanf(next(), "%d-%d-%d", &d.tm_year, &d.tm_mon, &d.tm_mday) != 3) { fprintf(stderr, "use --date YYYY-MM-DD\n"); return 1; }
       d.tm_year -= 1900; d.tm_mon -= 1; d.tm_hour = 12;
       mktime(&d);
-      st.weekday = d.tm_wday; st.month = d.tm_mon + 1; st.day = d.tm_mday;
+      st.weekday = d.tm_wday; st.year = d.tm_year + 1900; st.month = d.tm_mon + 1; st.day = d.tm_mday;
       for (int k = 0; k < st.forecastDays; k++) st.forecast[k].weekday = (st.weekday + k) % 7;
     }
     else if (a == "--temp") st.tempNow = atof(next());
@@ -148,6 +152,20 @@ int main(int argc, char **argv) {
       st.sunKnown = true;
     }
     else if (a == "--forecast") { st.second = 33; }   // a moment when the 7-day screen is showing
+    else if (a == "--hot") {  // a San Antonio heat wave, to check triple digits fit
+      struct { float lo, hi; Sky sky; } wk[7] = {
+        {81, 104, Sky::Clear}, {82, 106, Sky::Clear}, {100, 109, Sky::Clear}, {79, 101, Sky::PartlyCloudy},
+        {77, 99, Sky::Storm}, {75, 97, Sky::Rain}, {78, 102, Sky::Clear}};
+      for (int k = 0; k < 7; k++) { st.forecast[k].low = wk[k].lo; st.forecast[k].high = wk[k].hi; st.forecast[k].sky = wk[k].sky; }
+      st.tempNow = 103; st.tempLow = 81; st.tempHigh = 104; st.sky = Sky::Clear;
+    }
+    else if (a == "--season") {
+      const char *v = next();
+      st.seasonOverride = (int)seasonFromName(v);
+      if (st.seasonOverride == 0 && strcmp(v, "none")) { fprintf(stderr, "unknown season %s\n", v); return 1; }
+    }
+    else if (a == "--seasons") seasonsSheet = true;
+    else if (a == "--season-tour") seasonTour = next();
     else if (a == "--night") night = true;
     else if (a == "--rainy") rainy = true;
     else if (a == "--flash") st.flash = atof(next());
@@ -162,7 +180,7 @@ int main(int argc, char **argv) {
   }
 
   // today's row of the forecast matches the clock screen
-  if (st.forecastDays > 0) {
+  if (st.forecastDays > 0 && st.forecast[0].high < 100) {
     st.forecast[0].low = st.tempLow;
     st.forecast[0].high = st.tempHigh;
     st.forecast[0].sky = st.sky;
@@ -200,6 +218,68 @@ int main(int argc, char **argv) {
   }
 
   Framebuffer fb;
+
+  // ---- every holiday theme, by day (top) and at night (bottom)
+  // Moments chosen so the occasional visitors (bunny, turkey, sleigh, plane) are on screen.
+  auto themeMs = [](Season se) -> uint32_t {
+    switch (se) {
+      case Season::Easter: return 3000;
+      case Season::Thanksgiving: return 4500;
+      case Season::Christmas: return 18000;
+      case Season::BackToSchool: return 9000;
+      default: return 3300;
+    }
+  };
+  if (seasonsSheet || !seasonTour.empty()) {
+    const int n = (int)Season::Count - 1;
+    if (seasonsSheet) {
+      const int cols = 6, rows = (n + cols - 1) / cols, tile = 64 * 5, gap = 12;
+      kCell = 5;
+      int Wd = cols * tile + (cols + 1) * gap, Hd = 2 * rows * (tile + gap) + gap + 20;
+      std::vector<uint8_t> img((size_t)Wd * Hd * 3, 28);
+      for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < n; i++) {
+          Season se = (Season)(i + 1);
+          st.seasonOverride = (int)se;
+          setTime(st, pass ? "21:30" : "10:15");
+          st.millis = themeMs(se);
+          ClockState keep = st;
+          if (se == Season::Hanukkah) { st.year = 2026; st.month = 12; st.day = 8; }  // 4th/5th night
+          renderScreen(fb, st, sch);
+          st = keep;
+          int x = gap + (i % cols) * (tile + gap), y = gap + (pass * rows + i / cols) * (tile + gap) + pass * 20;
+          paintLeds(img, Wd, x, y, fb, 1.0f);
+        }
+      if (out == "frame.png") out = "seasons.png";
+      writePng(out.c_str(), Wd, Hd, img);
+      printf("wrote %s (%d themes; top: daytime, bottom: night)\n", out.c_str(), n);
+    }
+    if (!seasonTour.empty()) {
+      kCell = 5;
+      int Wd = 64 * kCell, Hd = 64 * kCell;
+      GifWriter gif;
+      gif.begin(seasonTour.c_str(), Wd, Hd, 100 / gifFps);
+      std::vector<uint8_t> img((size_t)Wd * Hd * 3);
+      int per = (int)(3 * gifFps);
+      for (int i = 0; i < n; i++) {
+        Season se = (Season)(i + 1);
+        st.seasonOverride = (int)se;
+        setTime(st, (i % 2) ? "21:30" : "10:15");
+        ClockState keep = st;
+        if (se == Season::Hanukkah) { st.year = 2026; st.month = 12; st.day = 8; }
+        for (int f = 0; f < per; f++) {
+          st.millis = themeMs(se) - 1000 + f * 1000 / gifFps;
+          renderScreen(fb, st, sch);
+          paintLeds(img, Wd, 0, 0, fb, 1.0f);
+          gif.frame(img);
+        }
+        st = keep;
+      }
+      gif.end();
+      printf("wrote %s (%d themes x 3 s)\n", seasonTour.c_str(), n);
+    }
+    return 0;
+  }
 
   // ---- contact sheet across the day
   if (sheet) {

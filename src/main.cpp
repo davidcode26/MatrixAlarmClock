@@ -9,6 +9,7 @@
 //    Speak for about a second in a pause between phrases, or press the wheel,
 //    to turn it off.
 //  * Time from the internet (NTP), kept in the PCF85063 RTC for outages.
+//  * Holiday themes (Christmas snow, Halloween bats, fireworks...) behind the face.
 //  * 7-day forecast slides in for 15 s every minute while awake (7 am-11 pm).
 //
 // Routine and colours: lib/ClockCore/src/Schedule.h
@@ -45,6 +46,40 @@ static bool timeKnown = false;
 static int lastAlarmDay = -1;                   // tm_yday the alarm last fired
 static uint32_t peekUntilMs = 0;
 static uint8_t lastKeys = 0, lastBrightness = 0;
+static TaskHandle_t weatherTaskHandle = nullptr;
+
+// ---- theme test mode: every holiday theme for 4 s by day, then 4 s by night
+static const uint32_t kTestStepMs = 4000;
+static const uint32_t kLongPressMs = 2000;
+static bool testMode = false;
+static uint32_t testStart = 0;
+static int testStep = -1;
+static uint32_t tFrames = 0, tDraw = 0, tMax = 0;
+
+static void logMemory() {
+  Serial.printf("[Mem] heap free %u KB (lowest %u KB, largest block %u KB), PSRAM free %u KB | "
+                "stack spare: loop %u B, weather %u B, audio %u B\n",
+                (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024),
+                (unsigned)(ESP.getMaxAllocHeap() / 1024), (unsigned)(ESP.getFreePsram() / 1024),
+                (unsigned)uxTaskGetStackHighWaterMark(nullptr),
+                weatherTaskHandle ? (unsigned)uxTaskGetStackHighWaterMark(weatherTaskHandle) : 0u,
+                alarm_audio::stackSpare());
+}
+
+static void setTestMode(bool on) {
+  testMode = on;
+  testStart = millis();
+  testStep = -1;
+  tFrames = tDraw = tMax = 0;
+  Serial.printf("[Test] theme test %s\n", on ? "started: 18 themes x (4 s day + 4 s night), about 2.5 min"
+                                              : "stopped");
+  logMemory();
+}
+
+static void printHelp() {
+  Serial.println("[Help] serial commands: t = theme test on/off, a = ring alarm now, s = stop alarm,");
+  Serial.println("[Help]                  m = memory now, h = this help. Hold the wheel 2 s = theme test.");
+}
 
 static void onNtpSync(struct timeval *) { ntpSynced = true; }
 
@@ -135,10 +170,12 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);  // non-blocking; the clock runs meanwhile
 
   weatherQueue = xQueueCreate(1, sizeof(WeatherData));
-  xTaskCreatePinnedToCore(weatherTask, "weather", 12288, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(weatherTask, "weather", 12288, nullptr, 1, &weatherTaskHandle, 0);
 
   sntp_set_time_sync_notification_cb(onNtpSync);
   configTzTime(kTimeZone, "pool.ntp.org", "time.nist.gov");
+  logMemory();
+  printHelp();
 }
 
 void loop() {
@@ -160,15 +197,38 @@ void loop() {
   bool haveTime = timeKnown && localNow(t);
   int nowMin = haveTime ? t.tm_hour * 60 + t.tm_min : 12 * 60;
 
-  // ---- wheel: any key turns the alarm off, or lights up the night screen
+  // ---- serial commands
+  while (Serial.available()) {
+    int c = Serial.read();
+    if (c == 't' || c == 'T') setTestMode(!testMode);
+    else if (c == 'a' || c == 'A') {
+      Serial.println("[Alarm] test ring (say something in a pause, or press the wheel, to stop it)");
+      if (haveTime) alarm_audio::start(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, rainyToday());
+      else alarm_audio::start(2026, 1, 1, false);
+    }
+    else if (c == 's' || c == 'S') { alarm_audio::stop(); Serial.println("[Alarm] stopped (serial)"); }
+    else if (c == 'm' || c == 'M') logMemory();
+    else if (c == 'h' || c == 'H' || c == '?') printHelp();
+  }
+
+  // ---- wheel: a press turns the alarm off, or lights up the night screen;
+  //      holding it 2 s starts/stops the theme test
+  static uint32_t keyDownMs = 0;
+  static bool longDone = false;
   uint8_t keys = board::readKeys();
   if (keys && !lastKeys) {
+    keyDownMs = ms;
+    longDone = false;
     if (alarm_audio::active()) {
       alarm_audio::stop();
       Serial.println("[Alarm] off (wheel)");
     } else {
       peekUntilMs = ms + kNightPeekMs;
     }
+  }
+  if (keys && !longDone && ms - keyDownMs >= kLongPressMs) {
+    longDone = true;
+    setTestMode(!testMode);
   }
   lastKeys = keys;
 
@@ -185,7 +245,7 @@ void loop() {
     st.timeValid = haveTime;
     if (haveTime) {
       st.hour = t.tm_hour; st.minute = t.tm_min; st.second = t.tm_sec;
-      st.weekday = t.tm_wday; st.month = t.tm_mon + 1; st.day = t.tm_mday;
+      st.weekday = t.tm_wday; st.year = t.tm_year + 1900; st.month = t.tm_mon + 1; st.day = t.tm_mday;
       struct timeval tv;
       gettimeofday(&tv, nullptr);
       st.msOfSecond = tv.tv_usec / 1000;
@@ -213,11 +273,43 @@ void loop() {
     st.micLevel = alarm_audio::micLevel();
     st.flash = alarm_audio::flash();
 
+    // ---- theme test: step through every theme, day then night
+    int stepNow = -1;
+    if (testMode) {
+      stepNow = (int)((ms - testStart) / kTestStepMs);
+      const int themes = (int)cc::Season::Count - 1;
+      if (stepNow >= themes * 2) {
+        if (tFrames) Serial.printf("[Test] last step: draw %.1f ms avg, worst %.1f ms\n", tDraw / 1000.0f / tFrames, tMax / 1000.0f);
+        Serial.println("[Test] done: all themes shown");
+        setTestMode(false);
+        stepNow = -1;
+      } else {
+        cc::Season se = (cc::Season)(stepNow / 2 + 1);
+        st.seasonOverride = (int)se;
+        st.skyOverride = stepNow % 2;     // 0 day, 1 night
+        st.forecastDays = 0;              // keep the forecast screen out of the way
+        if (se == cc::Season::Hanukkah) { st.year = 2026; st.month = 12; st.day = 8; st.hour = 20; }  // 5th night
+        if (stepNow != testStep) {
+          if (testStep >= 0 && tFrames)
+            Serial.printf("[Test]   draw %.1f ms avg, worst %.1f ms over %lu frames\n", tDraw / 1000.0f / tFrames,
+                          tMax / 1000.0f, (unsigned long)tFrames);
+          tFrames = tDraw = tMax = 0;
+          testStep = stepNow;
+          Serial.printf("[Test] %2d/%d %-12s %s  heap free %u KB\n", stepNow / 2 + 1, themes, cc::seasonName(se),
+                        stepNow % 2 ? "night" : "day  ", (unsigned)(ESP.getFreeHeap() / 1024));
+        }
+      }
+    }
+
     uint32_t t0 = micros();
     cc::renderScreen(frame, st, schedule);  // clock, 7-day forecast, or the slide between
     uint32_t t1 = micros();
     pushFrame();
     uint32_t t2 = micros();
+    if (testMode && stepNow >= 0) {
+      tFrames++; tDraw += t1 - t0;
+      if (t2 - t0 > tMax) tMax = t2 - t0;
+    }
 
     // every 30 s: how long a frame takes (budget is kFrameMs)
     static uint32_t statFrames = 0, statDraw = 0, statPush = 0, statMax = 0, statStart = 0;
@@ -226,12 +318,13 @@ void loop() {
     if (ms - statStart > 30000) {
       Serial.printf("[Panel] %lu frames: draw %.1f ms, push %.1f ms avg, worst %.1f ms\n", (unsigned long)statFrames,
                     statDraw / 1000.0f / statFrames, statPush / 1000.0f / statFrames, statMax / 1000.0f);
+      logMemory();
       statFrames = statDraw = statPush = statMax = 0;
       statStart = ms;
     }
 
     uint8_t b = schedule.brightness(nowMin);
-    if (st.alarm != cc::AlarmPhase::Off || (int32_t)(peekUntilMs - ms) > 0) b = schedule.dayBrightness;
+    if (st.alarm != cc::AlarmPhase::Off || (int32_t)(peekUntilMs - ms) > 0 || testMode) b = schedule.dayBrightness;
     if (b != lastBrightness) {
       panel->setBrightness8(b);
       lastBrightness = b;

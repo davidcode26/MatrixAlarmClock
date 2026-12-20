@@ -437,10 +437,16 @@ void renderClock(Framebuffer &fb, const ClockState &st, const Schedule &base) {
   fb.clear();
 
   int nowMinBg = st.hour * 60 + st.minute;
-  bool darkSky = st.timeValid && (nowMinBg < sch.sunriseMin || nowMinBg >= sch.sunsetMin);
+  bool darkSky = st.skyOverride >= 0 ? st.skyOverride == 1
+                                    : st.timeValid && (nowMinBg < sch.sunriseMin || nowMinBg >= sch.sunsetMin);
   if (st.timeValid) {
-    if (darkSky) { drawStars(fb, st.millis); drawMeteor(fb, st.millis); }
-    else drawBirds(fb, st.millis);
+    // Holiday theme if today has one, otherwise the everyday sky.
+    Season season = st.seasonOverride >= 0 ? (Season)st.seasonOverride : seasonFor(st.year, st.month, st.day);
+    SeasonContext sc{st.millis, darkSky, st.year, st.month, st.day, st.hour * 60 + st.minute};
+    if (!drawSeason(fb, season, sc)) {
+      if (darkSky) { drawStars(fb, st.millis); drawMeteor(fb, st.millis); }
+      else drawBirds(fb, st.millis);
+    }
   }
 
   int nowMin = st.hour * 60 + st.minute;
@@ -491,14 +497,36 @@ void renderClock(Framebuffer &fb, const ClockState &st, const Schedule &base) {
   // Each label sits on the whole-hour tick at or before its colour change,
   // so a change that falls mid-hour (sunset at 5:39) visibly comes after
   // its "5" label.
+  // If that spot would cover other text (the date line in summer, say), the
+  // label slides along the ring to the nearest clear spot.
+  struct Box { int x0, y0, x1, y1; };
+  static const Box kBusy[] = {
+    {4, 47, 60, 53},   // day / date / time line
+    {9, 40, 56, 46},   // low and high numbers
+    {9, 31, 55, 38},   // temperature bar and its pointer
+    {9, 9, 30, 30},    // weather icon
+    {30, 12, 54, 23},  // current temperature (two digits + degree sign)
+  };
+  auto clear = [&](float cx, float cy, int w) {
+    int x0 = (int)floorf(cx - w / 2.0f + 0.5f), y0 = (int)floorf(cy - 2.5f + 0.5f);
+    for (const Box &b : kBusy)
+      if (x0 <= b.x1 && x0 + w - 1 >= b.x0 && y0 <= b.y1 && y0 + 4 >= b.y0) return false;
+    return true;
+  };
   auto label = [&](int minuteOfDay, RGB col) {
     int hour24 = minuteOfDay / 60;
     int h12 = hour24 % 12;
     if (h12 == 0) h12 = 12;
     char buf[4];
     snprintf(buf, sizeof(buf), "%d", h12);
+    int w = textWidth(buf);
     float x, y;
-    ringPoint(hourToT((float)hour24), 5.0f, x, y);
+    for (int step = 0; step <= 30; step++) {  // try 0, -0.1 h, +0.1 h, -0.2 h ... up to 1.5 h away
+      float off = (step % 2 ? -1.0f : 1.0f) * ((step + 1) / 2) * 0.1f;
+      ringPoint(hourToT(hour24 + off), 5.0f, x, y);
+      if (clear(x, y, w)) break;
+      if (step == 30) ringPoint(hourToT((float)hour24), 5.0f, x, y);
+    }
     drawTextCentered(fb, x, y, buf, col);
   };
   label(sch.wakeMin, sch.colors[SEG_MORNING]);
@@ -592,6 +620,14 @@ void renderClock(Framebuffer &fb, const ClockState &st, const Schedule &base) {
 // ------------------------------------------------------------ forecast screen
 // Seven rows of 9 px: day, icon, low, a bar placing the day's range within
 // the week's, high. Today's row is highlighted.
+// Temperature as text for the narrow forecast columns: 100-199 use a
+// 1-pixel "1" so triple digits fit the same space as two.
+static void tempText(char *buf, size_t n, float f) {
+  int v = (int)lroundf(f);
+  if (v >= 100 && v < 200) snprintf(buf, n, "|%02d", v - 100);
+  else snprintf(buf, n, "%d", v);
+}
+
 void renderForecast(Framebuffer &fb, const ClockState &st) {
   fb.clear();
   if (st.forecastDays <= 0) return;
@@ -603,7 +639,7 @@ void renderForecast(Framebuffer &fb, const ClockState &st) {
     wkHi = fmaxf(wkHi, st.forecast[i].high);
   }
   if (wkHi - wkLo < 1) wkHi = wkLo + 1;
-  const int barX0 = 32, barX1 = 50;
+  const int barX0 = 32, barX1 = 48;  // leaves room for triple-digit highs
   for (int i = 0; i < n; i++) {
     const ForecastDay &d = st.forecast[i];
     int y0 = 1 + i * 9;
@@ -611,7 +647,7 @@ void renderForecast(Framebuffer &fb, const ClockState &st) {
     char buf[8];
     drawText(fb, 1, y0 + 2, kDays[(d.weekday % 7 + 7) % 7], i == 0 ? RGB(255, 190, 90) : RGB(220, 140, 60));
     drawMiniIcon(fb, 13, y0, d.sky);
-    snprintf(buf, sizeof(buf), "%d", (int)lroundf(d.low));
+    tempText(buf, sizeof(buf), d.low);
     drawText(fb, 30 - textWidth(buf), y0 + 2, buf, tempColor(d.low));
     // weekly range bar: dim track, coloured span for this day
     fb.hline(barX0, y0 + 4, barX1 - barX0 + 1, RGB(35, 35, 45));
@@ -625,7 +661,7 @@ void renderForecast(Framebuffer &fb, const ClockState &st) {
       fb.set(x, y0 + 3, scale(c, 0.45f));
       fb.set(x, y0 + 5, scale(c, 0.45f));
     }
-    snprintf(buf, sizeof(buf), "%d", (int)lroundf(d.high));
+    tempText(buf, sizeof(buf), d.high);
     drawText(fb, 63 - textWidth(buf), y0 + 2, buf, tempColor(d.high));
   }
 }

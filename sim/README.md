@@ -24,6 +24,11 @@ open frame.png
 ./clocksim --alarm listen --time 7:00        # listening pause (mic + level)
 ./clocksim --alarm ring --flash 0.8          # lightning flash on a thunder day
 ./clocksim --forecast                        # the 7-day forecast screen (sample week)
+./clocksim --hot --time 15:30 --forecast     # a heat wave: checks triple digits fit (put --forecast last)
+./clocksim --season christmas                # a holiday theme (names below)
+./clocksim --date 2026-10-31 --time 21:00    # or just pick a date: its theme shows automatically
+./clocksim --seasons && open seasons.png     # every theme, day and night
+./clocksim --season-tour tour.gif            # every theme, 3 s each
 ./clocksim --sheet && open day.png           # 12 times of day side by side
 
 # Animated GIFs (open in Safari or Preview). --ms picks the moment the
@@ -36,7 +41,9 @@ open frame.png
 ./clocksim --melody 2026-12-21 --rainy       # same tune with thunder intro
 ```
 
-Sky values: `clear partly cloudy fog rain storm snow`. `--rain 60` sets the
+Sky values: `clear partly cloudy fog rain storm snow`. Season names:
+`newyear valentine mardigras stpatrick easter fiesta cinco mothersday memorial
+fathersday july4 school halloween muertos veterans thanksgiving hanukkah christmas`. `--rain 60` sets the
 chance of rain (30 % or more switches the icon to rain). `--ms 500` moves the
 animation clock (sun rays, rain drops, bell swing, stars, meteors, birds).
 
@@ -45,6 +52,7 @@ animation clock (sun rays, rain drops, bell swing, stars, meteors, birds).
 | To change | Edit |
 |---|---|
 | Layout, icons, colours of temperatures, stars/meteors/birds | `lib/ClockCore/src/ClockFace.cpp` |
+| Holiday themes and their dates | `lib/ClockCore/src/Seasons.cpp` |
 | Wake/leave/bed times, ring colours, brightness | `lib/ClockCore/src/Schedule.h` |
 | Digits | `lib/ClockCore/src/Font3x5.h` |
 | Melody style, instruments, thunder | `lib/ClockCore/src/Melody.cpp` |

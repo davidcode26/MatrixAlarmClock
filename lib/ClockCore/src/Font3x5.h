@@ -23,6 +23,7 @@ static const Glyph kGlyphs[] = {
   {'*', 3, {0b010, 0b101, 0b010, 0b000, 0b000}},  // degree sign
   {' ', 2, {0, 0, 0, 0, 0}},
   {'/', 3, {0b001, 0b001, 0b010, 0b100, 0b100}},
+  {'|', 1, {0b1, 0b1, 0b1, 0b1, 0b1}},  // narrow "1" for tight spots (e.g. 104 -> "|04")
   // letters for day names: SUN MON TUE WED THU FRI SAT
   {'A', 3, {0b010, 0b101, 0b111, 0b101, 0b101}},
   {'D', 3, {0b110, 0b101, 0b101, 0b101, 0b110}},

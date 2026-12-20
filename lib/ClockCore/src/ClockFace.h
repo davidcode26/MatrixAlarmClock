@@ -2,6 +2,7 @@
 #pragma once
 #include "Framebuffer.h"
 #include "Schedule.h"
+#include "Seasons.h"
 
 namespace cc {
 
@@ -21,7 +22,9 @@ struct ClockState {
   int hour = 0, minute = 0, second = 0;
   int msOfSecond = 0;           // 0-999, for smooth screen transitions
   int weekday = 0;              // 0 = Sunday
-  int month = 1, day = 1;
+  int year = 2026, month = 1, day = 1;
+  int seasonOverride = -1;      // -1 = from the date; else a Season value (simulator, test mode)
+  int skyOverride = -1;         // -1 = from sunrise/sunset; 0 = force day, 1 = force night
   uint32_t millis = 0;          // free-running ms, drives animations
 
   // Weather (San Antonio, deg F)

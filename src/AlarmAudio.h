@@ -13,5 +13,6 @@ cc::AlarmPhase phase();
 float micLevel();                    // 0..1 while listening
 float flash();                       // 0..1 lightning flash (thunder days)
 const char *tuneName();
+unsigned stackSpare();               // bytes of the audio task's stack never used
 
 }  // namespace alarm_audio

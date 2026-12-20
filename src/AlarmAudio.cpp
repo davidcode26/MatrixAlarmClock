@@ -22,6 +22,7 @@ volatile int reqY = 2026, reqM = 1, reqD = 1;
 volatile bool reqRainy = false;
 volatile cc::AlarmPhase curPhase = cc::AlarmPhase::Off;
 volatile float level = 0;
+TaskHandle_t taskHandle = nullptr;
 
 int16_t mono[kFrames];
 int16_t stereo[kFrames * 2];
@@ -121,7 +122,7 @@ void task(void *) {
 bool begin() {
   bool ok = board::audioBegin(kRate, &tx, &rx);
   voice.begin(kRate);
-  xTaskCreatePinnedToCore(task, "alarmAudio", 6144, nullptr, 3, nullptr, 0);
+  xTaskCreatePinnedToCore(task, "alarmAudio", 6144, nullptr, 3, &taskHandle, 0);
   return ok;
 }
 
@@ -136,5 +137,6 @@ cc::AlarmPhase phase() { return curPhase; }
 float micLevel() { return level; }
 float flash() { return curPhase == cc::AlarmPhase::Ringing ? melody.flash() : 0.0f; }
 const char *tuneName() { return melody.description(); }
+unsigned stackSpare() { return taskHandle ? uxTaskGetStackHighWaterMark(taskHandle) : 0; }
 
 }  // namespace alarm_audio

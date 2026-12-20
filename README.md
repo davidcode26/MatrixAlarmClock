@@ -23,20 +23,62 @@ Seengreat **RGB Matrix HUB75 S3** board (ESP32-S3).
   across the frame and ring at the current time.
 - **Hour labels** at wake-up (7), bedtime (11) and noon (12). Sunset is
   labelled on the whole-hour tick just before it (sunset at 5:39 shows a "5").
-- **Weather for San Antonio:** an icon for today (sun or moon, partly cloudy,
-  cloudy, fog, rain, storm, snow). Rain shows when the chance is 30 % or more
-  or real rain is forecast; drizzle alone shows as cloudy, the
-  current temperature coloured from purple (cold) to red (hot), and a bar from
-  today's low to high with a pointer at the current temperature.
+  A label that would land on other text, like a summer sunset's "8" on the
+  date line, slides along the ring to the nearest clear spot.
+- **Weather for San Antonio:**
+  - an icon for today: sun or moon, partly cloudy, cloudy, fog, rain, storm
+    or snow. Rain shows when the chance of rain is 30 % or more or real rain
+    is forecast; drizzle alone shows as cloudy.
+  - the current temperature, coloured from purple (cold) to red (hot)
+  - a bar from today's low to high, with a pointer at the current temperature
+
+  Triple-digit summer temperatures fit on both screens.
 - **Bottom line:** day, date and time, e.g. `SUN 12/20 12:23`.
 - **7-day forecast:** for 15 seconds every minute (from :30 to :45), the clock
   slides off to the left and the week's forecast slides in. Each row shows
   the day, a weather icon, the low, a bar placing that day's range within the
-  week's, and the high, with today highlighted. It shows only between 7 am
-  and 11 pm, never at night or while the alarm is ringing.
+  week's, and the high, with today highlighted. Temperatures from 100 to 109
+  use a narrow "1" so they fit the same columns. The forecast shows only
+  between 7 am and 11 pm, never at night or while the alarm is ringing.
 - **Background animation, behind everything:** twinkling stars and an
   occasional meteor after sunset; small flocks of birds now and then while the
   sun is up. The sun's rays turn slowly, rain falls, fog drifts.
+
+## Holiday themes
+
+On holidays and through the main US retail seasons, a themed animation
+replaces the everyday birds behind the clock face. The night stars stay
+underneath most themes.
+
+![Every holiday theme, by day (top) and at night (bottom)](docs/holiday-themes.png)
+
+| Theme | When | Animation |
+|---|---|---|
+| New Year | Dec 31 - Jan 1 | fireworks and gold confetti |
+| Valentine's Day | Feb 7 - 14 | hearts floating up |
+| Mardi Gras | the week up to Fat Tuesday | swinging beads, purple/green/gold confetti |
+| St. Patrick's Day | Mar 10 - 17 | falling shamrocks, twinkling gold coins |
+| Easter | the week up to Easter Sunday | pastel eggs, a bunny hopping across |
+| Fiesta San Antonio | the 11 days ending on the last Sunday of April | papel picado banners, cascarón confetti |
+| Cinco de Mayo | May 1 - 5 | papel picado in green, white and red |
+| Mother's Day | the week up to the 2nd Sunday of May | flowers floating up |
+| Memorial Day | the weekend through Memorial Day | red poppies drifting down |
+| Father's Day | the week up to the 3rd Sunday of June | neckties drifting down |
+| Independence Day | Jul 1 - 4 | red, white and blue fireworks |
+| Back to school | Aug 1 - 20 | falling pencils and apples, a paper airplane |
+| Halloween | Oct 24 - 31 | bats, flickering jack-o'-lanterns, ghosts at night |
+| Día de los Muertos | Nov 1 - 2 | marigold petals and candles |
+| Veterans Day | Nov 11 | red, white and blue stars rising slowly |
+| Thanksgiving | the week up to the 4th Thursday of November | falling leaves, a strolling turkey |
+| Hanukkah | the eight nights (dates table through 2030) | a menorah with tonight's candles lit, sparkles |
+| Christmas | Dec 1 - 25 | snow, twinkling string lights, Santa's sleigh |
+
+When two overlap, the more specific one wins: Valentine's Day itself beats
+Mardi Gras, Christmas Eve and Day beat Hanukkah, and Hanukkah beats the rest
+of the Christmas season. Moving dates (Easter, Thanksgiving, Mother's Day and
+so on) are calculated for any year. Hanukkah follows the Hebrew calendar, so
+its start dates are a table in `lib/ClockCore/src/Seasons.cpp`; add years
+there as they're published.
 
 ## Behaviour
 
@@ -79,7 +121,24 @@ scan.
 2. Build and upload with [PlatformIO](https://platformio.org) (`pio run -t upload`).
 3. Open the serial monitor at 115200 baud. At boot it prints an I2C scan
    (ES8311 0x18, PCA9557 0x19, ES7210 0x40, PCF85063 0x51) and the panel's
-   refresh rate. Every 30 seconds it prints how long frames take to draw.
+   refresh rate. Every 30 seconds it prints how long frames take to draw and
+   a `[Mem]` line: free heap, its lowest point since boot, the largest free
+   block, free PSRAM, and the spare stack of the main, weather and audio tasks.
+   Free heap that keeps falling over hours would mean a leak.
+
+### Testing
+
+Type these in the serial monitor (no Enter needed):
+
+| Key | Does |
+|---|---|
+| `t` | Theme test on/off: every holiday theme for 4 s by day, then 4 s by night (about 2.5 minutes), at full brightness, with draw times and free memory logged for each |
+| `a` | Ring the alarm now with today's tune (say something in a pause, or press the wheel, to stop it) |
+| `s` | Stop the alarm |
+| `m` | Print memory now |
+| `h` | List the commands |
+
+Holding the scroll wheel for 2 seconds also starts or stops the theme test.
 
 ## Previewing on a Mac
 
@@ -92,6 +151,9 @@ and any day's alarm tune as a WAV:
 cd sim && make
 ./clocksim --time 7:35 --sky rain && open frame.png
 ./clocksim --forecast && open frame.png          # the 7-day screen
+./clocksim --hot --time 15:30 --forecast         # a San Antonio heat wave (triple digits)
+./clocksim --season halloween --time 21:00 && open frame.png
+./clocksim --season-tour tour.gif                # every holiday theme, 3 s each
 ./clocksim --time 12:30:27 --gif slide.gif --seconds 21   # clock -> forecast -> clock
 ./clocksim --time 21:30 --sky clear --ms 1000 --gif night.gif --seconds 25
 ./clocksim --melody 2026-12-21 --rainy && open alarm-2026-12-21-rainy.wav
@@ -104,6 +166,7 @@ cd sim && make
 | To change | Edit |
 |---|---|
 | Wake and bed times, alarm days, ring colours, brightness | `lib/ClockCore/src/Schedule.h` |
+| Holiday themes, their dates and animations | `lib/ClockCore/src/Seasons.cpp` |
 | Screen layout, icons, stars, meteors, birds, forecast screen and its timing | `lib/ClockCore/src/ClockFace.cpp` (`renderForecast`, `forecastSlide`) |
 | Digits and letters | `lib/ClockCore/src/Font3x5.h` |
 | Melody and thunder | `lib/ClockCore/src/Melody.cpp` |
@@ -118,7 +181,7 @@ cd sim && make
 ```
 include/board_pins.h       pin map from the Seengreat manual and schematic
 include/secrets.h          Wi-Fi (not committed; see secrets.example.h)
-lib/ClockCore/             drawing, schedule, melody, voice detection
+lib/ClockCore/             drawing, holiday themes, schedule, melody, voice detection
                            (plain C++, shared with the simulator)
 src/main.cpp               main loop: time, weather, wheel, alarm, display
 src/Board.*                I2C, PCA9557 expander, audio power, ES8311 + ES7210
