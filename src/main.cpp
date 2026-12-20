@@ -1,0 +1,232 @@
+// MatrixAlarmClock -- bedroom alarm & weather clock on the Seengreat
+// RGB Matrix HUB75 S3 with a 64x64 panel.
+//
+//  * 24-hour ring shows your day (sleep / get up / day / evening from sunset)
+//    + "now" pointer
+//  * San Antonio temperature, today's low..high bar and a weather icon
+//  * Full brightness 7:00-23:00, dim at night (wheel press = bright for 30 s)
+//  * 7:00 alarm: a different melody every day, thunder intro on rainy days.
+//    Speak for about a second in a pause between phrases, or press the wheel,
+//    to turn it off.
+//  * Time from the internet (NTP), kept in the PCF85063 RTC for outages.
+//
+// Routine and colours: lib/ClockCore/src/Schedule.h
+// Drawing:             lib/ClockCore/src/ClockFace.cpp (preview with sim/)
+// Wi-Fi:               include/secrets.h
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_sntp.h>
+#include <time.h>
+#include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
+
+#include "board_pins.h"
+#include "secrets.h"
+#include "Board.h"
+#include "Rtc.h"
+#include "Weather.h"
+#include "AlarmAudio.h"
+#include "ClockFace.h"
+#include "Schedule.h"
+
+static const char *kTimeZone = "CST6CDT,M3.2.0,M11.1.0";  // US Central, automatic DST
+static const uint32_t kWeatherEveryMs = 15UL * 60000;
+static const uint32_t kWeatherRetryMs = 60UL * 1000;
+static const uint32_t kFrameMs = 33;            // ~30 fps animation
+static const uint16_t kMinRefreshHz = 120;      // ~145 Hz; higher loses faint detail at night brightness
+static const uint32_t kNightPeekMs = 30000;     // wheel press brightens the night screen
+
+static MatrixPanel_I2S_DMA *panel = nullptr;
+static cc::Framebuffer frame, shown;
+static cc::Schedule schedule = cc::defaultSchedule();
+static WeatherData weather;
+static volatile bool ntpSynced = false;
+static bool timeKnown = false;
+static int lastAlarmDay = -1;                   // tm_yday the alarm last fired
+static uint32_t peekUntilMs = 0;
+static uint8_t lastKeys = 0, lastBrightness = 0;
+
+static void onNtpSync(struct timeval *) { ntpSynced = true; }
+
+// Weather downloads run on core 0 so the display never pauses for them.
+static QueueHandle_t weatherQueue;
+
+static void weatherTask(void *) {
+  uint32_t nextTry = 0;  // millis() of the next download; 0 = as soon as Wi-Fi is up
+  for (;;) {
+    if (WiFi.status() == WL_CONNECTED && (int32_t)(millis() - nextTry) >= 0) {
+      WeatherData w;
+      bool ok = fetchWeather(w);
+      if (ok) xQueueOverwrite(weatherQueue, &w);
+      nextTry = millis() + (ok ? kWeatherEveryMs : kWeatherRetryMs);
+    }
+    vTaskDelay(pdMS_TO_TICKS(1000));
+  }
+}
+
+static bool localNow(struct tm &t) {
+  time_t now = time(nullptr);
+  if (now < 1735689600) return false;  // before 2025: clock not set yet
+  localtime_r(&now, &t);
+  return true;
+}
+
+static void setupPanel() {
+  HUB75_I2S_CFG::i2s_pins pins = {
+    BOARD_HUB75_R1, BOARD_HUB75_G1, BOARD_HUB75_B1, BOARD_HUB75_R2, BOARD_HUB75_G2, BOARD_HUB75_B2,
+    BOARD_HUB75_A,  BOARD_HUB75_B,  BOARD_HUB75_C,  BOARD_HUB75_D,  BOARD_HUB75_E,
+    BOARD_HUB75_LAT, BOARD_HUB75_OE, BOARD_HUB75_CLK,
+  };
+  HUB75_I2S_CFG cfg(64, 64, 1, pins);
+  cfg.clkphase = false;
+  cfg.i2sspeed = HUB75_I2S_CFG::HZ_10M;
+  cfg.min_refresh_rate = kMinRefreshHz;  // trades a little dim-colour precision for less flicker
+  panel = new MatrixPanel_I2S_DMA(cfg);
+  panel->begin();
+  Serial.printf("[Panel] refresh rate %d Hz\n", panel->calculated_refresh_rate);
+  panel->setBrightness8(schedule.dayBrightness);
+  panel->clearScreen();
+}
+
+// Send only the pixels that changed since the last frame (no flicker).
+static void pushFrame() {
+  for (int y = 0; y < 64; y++)
+    for (int x = 0; x < 64; x++) {
+      cc::RGB c = frame.get(x, y);
+      if (c != shown.get(x, y)) {
+        panel->drawPixelRGB888(x, y, c.r, c.g, c.b);
+        shown.set(x, y, c);
+      }
+    }
+}
+
+static bool rainyToday() {
+  if (!weather.valid) return false;
+  cc::Sky s = cc::skyFromWmo(weather.wmoToday, weather.precipChance);
+  return s == cc::Sky::Rain || s == cc::Sky::Storm;
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+  Serial.println("\n== MatrixAlarmClock ==");
+
+  setenv("TZ", kTimeZone, 1);
+  tzset();
+
+  board::begin();  // I2C scan, expander, audio power
+
+  // Time from the battery-backed RTC first, so the clock works offline.
+  time_t utc;
+  if (rtc::read(utc)) {
+    struct timeval tv = {utc, 0};
+    settimeofday(&tv, nullptr);
+    timeKnown = true;
+    Serial.println("[Time] loaded from RTC");
+  } else {
+    Serial.println("[Time] RTC not set yet - waiting for the internet");
+  }
+
+  setupPanel();
+  if (!alarm_audio::begin()) Serial.println("[Audio] codec problem - alarm will be silent");
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);  // non-blocking; the clock runs meanwhile
+
+  weatherQueue = xQueueCreate(1, sizeof(WeatherData));
+  xTaskCreatePinnedToCore(weatherTask, "weather", 12288, nullptr, 1, nullptr, 0);
+
+  sntp_set_time_sync_notification_cb(onNtpSync);
+  configTzTime(kTimeZone, "pool.ntp.org", "time.nist.gov");
+}
+
+void loop() {
+  static uint32_t lastFrame = 0;
+  uint32_t ms = millis();
+
+  // ---- internet time -> RTC
+  if (ntpSynced) {
+    ntpSynced = false;
+    timeKnown = true;
+    rtc::write(time(nullptr));
+    Serial.println("[Time] synced from internet, RTC updated");
+  }
+
+  // ---- newest weather from the background task
+  xQueueReceive(weatherQueue, &weather, 0);
+
+  struct tm t;
+  bool haveTime = timeKnown && localNow(t);
+  int nowMin = haveTime ? t.tm_hour * 60 + t.tm_min : 12 * 60;
+
+  // ---- wheel: any key turns the alarm off, or lights up the night screen
+  uint8_t keys = board::readKeys();
+  if (keys && !lastKeys) {
+    if (alarm_audio::active()) {
+      alarm_audio::stop();
+      Serial.println("[Alarm] off (wheel)");
+    } else {
+      peekUntilMs = ms + kNightPeekMs;
+    }
+  }
+  lastKeys = keys;
+
+  // ---- alarm at wake time
+  if (haveTime && schedule.alarmOnDay[t.tm_wday] && nowMin == schedule.wakeMin && lastAlarmDay != t.tm_yday) {
+    lastAlarmDay = t.tm_yday;
+    alarm_audio::start(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, rainyToday());
+  }
+
+  // ---- draw
+  if (ms - lastFrame >= kFrameMs) {
+    lastFrame = ms;
+    cc::ClockState st;
+    st.timeValid = haveTime;
+    if (haveTime) {
+      st.hour = t.tm_hour; st.minute = t.tm_min; st.second = t.tm_sec;
+      st.weekday = t.tm_wday; st.month = t.tm_mon + 1; st.day = t.tm_mday;
+    }
+    st.millis = ms;
+    st.weatherValid = weather.valid;
+    if (weather.valid) {
+      st.tempNow = weather.tempNow;
+      st.tempLow = weather.tempLow;
+      st.tempHigh = weather.tempHigh;
+      st.precipChance = weather.precipChance;
+      st.sky = cc::skyFromWmo(weather.wmoToday, weather.precipChance);
+      if (weather.sunriseMin && weather.sunsetMin) {
+        st.sunriseMin = weather.sunriseMin;
+        st.sunsetMin = weather.sunsetMin;
+        st.sunKnown = true;
+      }
+    }
+    st.alarm = alarm_audio::phase();
+    st.micLevel = alarm_audio::micLevel();
+    st.flash = alarm_audio::flash();
+
+    uint32_t t0 = micros();
+    cc::renderClock(frame, st, schedule);
+    uint32_t t1 = micros();
+    pushFrame();
+    uint32_t t2 = micros();
+
+    // every 30 s: how long a frame takes (budget is kFrameMs)
+    static uint32_t statFrames = 0, statDraw = 0, statPush = 0, statMax = 0, statStart = 0;
+    statFrames++; statDraw += t1 - t0; statPush += t2 - t1;
+    if (t2 - t0 > statMax) statMax = t2 - t0;
+    if (ms - statStart > 30000) {
+      Serial.printf("[Panel] %lu frames: draw %.1f ms, push %.1f ms avg, worst %.1f ms\n", (unsigned long)statFrames,
+                    statDraw / 1000.0f / statFrames, statPush / 1000.0f / statFrames, statMax / 1000.0f);
+      statFrames = statDraw = statPush = statMax = 0;
+      statStart = ms;
+    }
+
+    uint8_t b = schedule.brightness(nowMin);
+    if (st.alarm != cc::AlarmPhase::Off || (int32_t)(peekUntilMs - ms) > 0) b = schedule.dayBrightness;
+    if (b != lastBrightness) {
+      panel->setBrightness8(b);
+      lastBrightness = b;
+    }
+  }
+  delay(1);
+}
