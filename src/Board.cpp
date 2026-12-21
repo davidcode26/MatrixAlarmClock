@@ -159,15 +159,25 @@ void begin() {
   digitalWrite(BOARD_AMP_EN, LOW);
 }
 
+uint32_t badKeyReads = 0;
+
 uint8_t readKeys() {
   if (!pcaAddr) return 0;
   uint8_t in = 0xFF;
-  if (!i2cRead(pcaAddr, PCA_REG_INPUT, &in, 1)) return 0;
+  if (!i2cRead(pcaAddr, PCA_REG_INPUT, &in, 1)) { badKeyReads++; return 0; }
+  // Sanity check: the input register also shows the level of the pins the
+  // expander drives itself, and the audio power pin is always high once the
+  // clock has started. A byte without it is a corrupted read, not a key.
+  if (!((in >> BOARD_PCA_AUDIO_PWR) & 1)) { badKeyReads++; return 0; }
   in = ~in;  // keys pull the line low when pressed
-  return ((in >> BOARD_PCA_KEY1) & 1) | (((in >> BOARD_PCA_KEY2) & 1) << 1) | (((in >> BOARD_PCA_KEY3) & 1) << 2);
+  uint8_t k = ((in >> BOARD_PCA_KEY1) & 1) | (((in >> BOARD_PCA_KEY2) & 1) << 1) | (((in >> BOARD_PCA_KEY3) & 1) << 2);
+  if (k == 7) { badKeyReads++; return 0; }  // all three at once: the wheel can't do that
+  return k;
 }
 
 void amp(bool on) { digitalWrite(BOARD_AMP_EN, on ? HIGH : LOW); }
+
+volatile uint32_t txStarved = 0, rxDropped = 0;
 
 bool audioBegin(uint32_t sampleRate, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx) {
   delay(30);  // let Audio_PWR_EN settle
@@ -193,6 +203,14 @@ bool audioBegin(uint32_t sampleRate, i2s_chan_handle_t *tx, i2s_chan_handle_t *r
   sc.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
   i2s_channel_init_std_mode(*tx, &sc);
   i2s_channel_init_std_mode(*rx, &sc);
+  // count the times the speaker's DMA ran out of samples (it then plays
+  // silence) and the mic's DMA had nowhere to put them (they're dropped)
+  i2s_event_callbacks_t tcb = {};
+  tcb.on_send_q_ovf = [](i2s_chan_handle_t, i2s_event_data_t *, void *) -> bool { txStarved = txStarved + 1; return false; };
+  i2s_channel_register_event_callback(*tx, &tcb, nullptr);
+  i2s_event_callbacks_t rcb = {};
+  rcb.on_recv_q_ovf = [](i2s_chan_handle_t, i2s_event_data_t *, void *) -> bool { rxDropped = rxDropped + 1; return false; };
+  i2s_channel_register_event_callback(*rx, &rcb, nullptr);
   i2s_channel_enable(*tx);
   i2s_channel_enable(*rx);
   delay(10);

@@ -72,7 +72,15 @@ inline float h01(uint32_t x) { return (hash32(x) & 0xFFFFFF) / 16777216.0f; }
 // Background art stays inside the ring (pixels 4..59) and is drawn at
 // reduced brightness so the clock face on top stays easy to read.
 const float kBg = 0.95f;
-inline bool inner(int x, int y) { return x >= 4 && x < 60 && y >= 4 && y < 60; }
+// Inside the ring: the 60x60 area within it (rows/columns 2-61), with
+// rounded corners following the ring's own curve.
+inline bool inner(int x, int y) {
+  const float half = 29.5f, r = 6.0f;
+  float dx = fabsf(x + 0.5f - 32.0f) - (half - r), dy = fabsf(y + 0.5f - 32.0f) - (half - r);
+  if (dx > r || dy > r) return false;
+  if (dx < 0 || dy < 0) return true;
+  return dx * dx + dy * dy <= r * r;
+}
 inline void put(Framebuffer &fb, int x, int y, RGB c, float a = 1.0f) {
   if (inner(x, y)) fb.blend(x, y, scale(c, kBg), a);
 }
@@ -155,22 +163,27 @@ void confetti(Framebuffer &fb, float t, const RGB *cols, int ncol, int n, uint32
   }
 }
 
-// Papel picado: a string of cut-paper flags across the top, fluttering.
+// The open band across the face that things fly through (sleigh, paper
+// plane): between the weather and the date. The clock face moves the date up
+// when the alarm rings, so the band moves up with it.
+float skyLane(const SeasonContext &c) { return c.ringing ? 31.0f : 39.0f; }
+
+// Papel picado: a string of cut-paper flags sagging across the top, fluttering
 void papelPicado(Framebuffer &fb, float t, const RGB *cols, int ncol) {
-  for (int x = 5; x < 59; x++) {
-    float sag = 3.0f * sinf((x - 5) / 54.0f * kPi);
-    put(fb, x, (int)(7 + sag), RGB(200, 200, 200), 0.5f);
+  for (int x = 4; x < 60; x++) {
+    float sag = 2.0f * sinf((x - 4) / 56.0f * kPi);
+    put(fb, x, (int)(2 + sag), RGB(200, 200, 200), 0.5f);
   }
   int idx = 0;
-  for (int fx = 7; fx < 56; fx += 7, idx++) {
-    float sag = 3.0f * sinf((fx + 2 - 5) / 54.0f * kPi);
-    int top = (int)(8 + sag);
+  for (int fx = 6; fx < 56; fx += 7, idx++) {
+    float sag = 2.0f * sinf((fx + 2 - 4) / 56.0f * kPi);
+    int top = (int)(3 + sag);
     float flutter = sinf(t * 3 + idx * 1.3f);
     RGB c = cols[idx % ncol];
-    for (int r = 0; r < 6; r++)
+    for (int r = 0; r < 5; r++)
       for (int c2 = 0; c2 < 5; c2++) {
-        bool hole = (r == 2 || r == 3) && (c2 == 1 || c2 == 3);  // cut-out pattern
-        bool notch = r == 5 && (c2 % 2 == 1);                    // zig-zag hem
+        bool hole = r == 2 && (c2 == 1 || c2 == 3);  // cut-out pattern
+        bool notch = r == 4 && (c2 % 2 == 1);        // zig-zag hem
         if (hole || notch) continue;
         int sx = fx + c2 + (r >= 3 ? (int)lroundf(flutter * 0.8f) : 0);
         put(fb, sx, top + r, c, 0.9f);
@@ -240,11 +253,14 @@ void themeValentine(Framebuffer &fb, const SeasonContext &c) {
 void themeMardiGras(Framebuffer &fb, const SeasonContext &c) {
   static const RGB cols[] = {RGB(150, 60, 220), RGB(40, 190, 80), RGB(250, 200, 40)};
   float t = c.ms / 1000.0f;
-  for (int s = 0; s < 3; s++) {  // three swinging bead strands
-    float ax = 14 + s * 18, swing = 0.35f * sinf(t * 1.6f + s * 2.1f);
+  for (int s = 0; s < 3; s++) {  // three bead swags across the top, gently swaying
+    float x0 = 4 + s * 19, x1 = x0 + 18, sway = 1.2f * sinf(t * 1.6f + s * 2.1f);
     for (int b = 0; b < 12; b++) {
-      float r = 4 + b * 1.6f, ang = kPi / 2 + swing * (b / 12.0f);
-      put(fb, (int)(ax + cosf(ang) * r * 0.6f), (int)(5 + sinf(ang) * r), cols[(b + s) % 3]);
+      float u = (b + 0.5f) / 12.0f;
+      float x = x0 + (x1 - x0) * u + sway * sinf(u * kPi);
+      float y = 2.5f + 5.0f * sinf(u * kPi);
+      put(fb, (int)x, (int)y, cols[(b + s) % 3]);
+      put(fb, (int)x, (int)y + 1, cols[(b + s) % 3], 0.35f);
     }
   }
   confetti(fb, t, cols, 3, 14, 300);
@@ -276,8 +292,8 @@ void themeEaster(Framebuffer &fb, const SeasonContext &c) {
   // a bunny hops across the bottom every 12 s
   float p = fmodf(t, 12.0f) / 6.0f;
   if (p < 1) {
-    float x = -4 + p * 72, hop = fabsf(sinf(p * kPi * 7)) * 5;
-    SPRITE(fb, x, 56 - hop, kBunny, kPalBunny);
+    float x = -4 + p * 72, hop = fabsf(sinf(p * kPi * 7)) * 3;
+    SPRITE(fb, x, 57 - hop, kBunny, kPalBunny);  // hops stay under the date
   }
 }
 
@@ -335,7 +351,7 @@ void themeBackToSchool(Framebuffer &fb, const SeasonContext &c) {
     else SPRITE(fb, d.x, d.y, kPencil, kPalPencil);
   }
   float p = fmodf(t + 3, 10.0f) / 5.0f;  // paper airplane glides across every 10 s
-  if (p < 1) SPRITE(fb, -4 + p * 72, 25 + 4 * p + 1.5f * sinf(p * 9), kPlane, kPalPlane);  // open band under the icons
+  if (p < 1) SPRITE(fb, -4 + p * 72, skyLane(c) - 2 + 4 * p + 1.5f * sinf(p * 9), kPlane, kPalPlane);  // open band above the date
 }
 
 void themeHalloween(Framebuffer &fb, const SeasonContext &c) {
@@ -415,10 +431,12 @@ void themeHanukkah(Framebuffer &fb, const SeasonContext &c) {
     float tw = 0.5f + 0.5f * sinf(t * 2.5f + i * 2.3f);
     put(fb, x, y, i % 2 ? RGB(120, 170, 255) : RGB(220, 230, 255), tw * 0.8f);
   }
-  // menorah in the open band between the weather row and the temperature bar:
-  // 8 candles + a taller shamash in the middle, base on row 31
+  // menorah in the open band under the date: 8 candles + a taller shamash in
+  // the middle, base on row 57. While the alarm rings, its shaking menorah
+  // icon takes this spot instead.
+  if (c.ringing) return;
   const RGB gold(220, 180, 70), wax(160, 200, 255);
-  const int x0 = 32, base = 31;
+  const int x0 = 20, base = 57;
   for (int x = x0; x <= x0 + 24; x++) put(fb, x, base, gold);
   for (int k = 0; k < 9; k++) {
     int x = x0 + k * 3;
@@ -447,7 +465,7 @@ void themeChristmas(Framebuffer &fb, const SeasonContext &c) {
   static const RGB bulbs[] = {RGB(255, 50, 50), RGB(50, 220, 80), RGB(255, 200, 40), RGB(70, 140, 255)};
   for (int x = 5; x < 59; x++) {
     float sag = 2.5f * sinf((x - 5) / 54.0f * kPi);
-    int y = (int)(6 + sag);
+    int y = (int)(3 + sag);  // rows 3-8, above the weather
     put(fb, x, y, RGB(50, 120, 60), 0.9f);
     if ((x - 5) % 5 == 2) {
       int b = (x - 5) / 5;
@@ -460,16 +478,285 @@ void themeChristmas(Framebuffer &fb, const SeasonContext &c) {
   }
   // Santa's sleigh crosses the sky every 20 s
   float p = fmodf(t + 5, 20.0f) / 7.0f;
-  if (p < 1) SPRITE(fb, 70 - p * 80, 27 + 1.5f * sinf(p * 6), kSleigh, kPalSleigh, 1.0f, true);  // open band
+  // (in the open band between the weather and the date; higher while the
+  // alarm rings, when the date moves up)
+  if (p < 1) SPRITE(fb, 70 - p * 80, skyLane(c) + 1.5f * sinf(p * 6), kSleigh, kPalSleigh, 1.0f, false);  // reindeer lead (sprite faces left)
 }
 
+
+// ---- birthday: balloons on strings drift up, confetti falls, and your age
+// floats in big rainbow digits along the bottom
+void themeBirthday(Framebuffer &fb, const SeasonContext &c) {
+  float t = c.ms / 1000.0f;
+  static const RGB cols[] = {RGB(255, 70, 90), RGB(255, 200, 40), RGB(80, 170, 255), RGB(120, 220, 90), RGB(200, 110, 255), RGB(255, 140, 40)};
+  confetti(fb, t, cols, 6, 16, 1700);
+  for (int i = 0; i < 6; i++) {
+    Drift d = drift(i, t, 4, 2.0f, true, 1750);
+    RGB col = cols[i % 6];
+    int x = (int)d.x, y = (int)d.y;
+    for (int dy = -2; dy <= 2; dy++)
+      for (int dx = -2; dx <= 2; dx++)
+        if (dx * dx * 4 + dy * dy * 3 <= 14) put(fb, x + dx, y + dy, col);
+    put(fb, x - 1, y - 1, RGB(255, 255, 255), 0.6f);     // shine
+    put(fb, x, y + 3, col, 0.8f);                        // knot
+    for (int k = 4; k < 8; k++) put(fb, x + ((k / 2) % 2), y + k, RGB(200, 200, 200), 0.5f);  // string
+  }
+  int age = c.birthYear > 0 ? c.year - c.birthYear : 0;
+  if (age > 0 && age < 150 && !c.ringing) {  // while ringing, the cake icon has the spot
+    char buf[4];
+    int n = age >= 100 ? 3 : (age >= 10 ? 2 : 1);
+    for (int k = 0; k < n; k++) { buf[n - 1 - k] = '0' + age % 10; age /= 10; }
+    buf[n] = 0;
+    // big digits, drawn from a tiny 3x5 font at 2x, each a different colour
+    static const uint8_t digits[10][5] = {{7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 3, 1, 7}, {5, 5, 7, 1, 1},
+                                          {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 1, 2, 2}, {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7}};
+    int w = n * 8 - 2, x0 = 32 - w / 2;
+    float bob = sinf(t * 2) * 1.2f;
+    for (int k = 0; k < n; k++) {
+      RGB col = cols[(k + (c.ms / 700)) % 6];
+      const uint8_t *g = digits[buf[k] - '0'];
+      for (int r = 0; r < 5; r++)
+        for (int q = 0; q < 3; q++)
+          if (g[r] & (4 >> q))
+            for (int yy = 0; yy < 2; yy++)
+              for (int xx = 0; xx < 2; xx++)
+                put(fb, x0 + k * 8 + q * 2 + xx, (int)(50 + bob) + r * 2 + yy, col);
+    }
+  }
+}
+
+// ---- alarm icons ------------------------------------------------------------
+void tri(Framebuffer &fb, float ax, float ay, float bx, float by, float cx, float cy, RGB c) { fb.triangle(ax, ay, bx, by, cx, cy, c); }
+
+void iconSunrise(Framebuffer &fb, float x, float y, uint32_t ms) {
+  float glow = 0.5f + 0.5f * sinf(ms / 1000.0f * 2 * kPi * 0.4f);
+  for (int i = 0; i < 7; i++) {
+    float a = kPi + (i + 0.5f) * kPi / 7;
+    fb.line(x + cosf(a) * 5.5f, y + 3 + sinf(a) * 5.5f, x + cosf(a) * (7.5f + glow), y + 3 + sinf(a) * (7.5f + glow), 1.0f,
+            RGB(255, 170, 40), 0.8f);
+  }
+  for (int yy = -2; yy <= 3; yy++)
+    for (int xx = -5; xx <= 5; xx++)
+      if (xx * xx + (yy - 3) * (yy - 3) <= 25) fb.set((int)x + xx, (int)y + yy, mix(RGB(255, 120, 20), RGB(255, 220, 80), (3 - yy) / 6.0f));
+  fb.hline((int)x - 8, (int)y + 4, 17, RGB(255, 140, 60));
+}
+
+void iconCake(Framebuffer &fb, float x, float y, uint32_t ms) {
+  fb.fillRect((int)x - 7, (int)y - 1, 15, 7, RGB(150, 85, 45));         // cake
+  fb.fillRect((int)x - 7, (int)y - 2, 15, 2, RGB(255, 240, 245));       // frosting
+  for (int k = -6; k <= 6; k += 3) fb.set((int)x + k, (int)y, RGB(255, 240, 245));  // drips
+  fb.hline((int)x - 7, (int)y + 2, 15, RGB(255, 120, 170));             // filling
+  fb.hline((int)x - 8, (int)y + 6, 17, RGB(180, 180, 190));             // plate
+  static const RGB candle[3] = {RGB(90, 170, 255), RGB(255, 120, 170), RGB(120, 220, 90)};
+  for (int k = 0; k < 3; k++) {
+    int cx = (int)x - 4 + k * 4;
+    fb.vline(cx, (int)y - 5, 3, candle[k]);
+    bool fl = ((ms / 120) + k) % 2;
+    fb.set(cx, (int)y - 6, fl ? RGB(255, 220, 60) : RGB(255, 150, 30));
+    fb.set(cx, (int)y - 7, RGB(255, 120, 20));
+  }
+}
+
+void iconTree(Framebuffer &fb, float x, float y, uint32_t ms) {
+  const RGB g(30, 160, 60);
+  tri(fb, x, y - 7, x - 4, y - 2, x + 4, y - 2, g);
+  tri(fb, x, y - 4, x - 6, y + 2, x + 6, y + 2, g);
+  tri(fb, x, y - 1, x - 8, y + 6, x + 8, y + 6, g);
+  fb.fillRect((int)x - 1, (int)y + 6, 2, 2, RGB(120, 70, 30));
+  fb.disc(x, y - 7.5f, 1.2f, RGB(255, 220, 40));
+  static const float ox[] = {-2, 2, -4, 3, -1, -6, 5, 1};
+  static const float oy[] = {-3, -3, 0, 0, 2, 5, 5, 4};
+  static const RGB orn[] = {RGB(255, 50, 50), RGB(70, 140, 255), RGB(255, 210, 40), RGB(240, 240, 255)};
+  for (int i = 0; i < 8; i++) {
+    bool on = ((ms / 300) + i) % 3 != 0;
+    fb.set((int)(x + ox[i]), (int)(y + oy[i]), on ? orn[i % 4] : scale(orn[i % 4], 0.4f));
+  }
+}
+
+void iconPumpkin(Framebuffer &fb, float x, float y, uint32_t ms) {
+  const RGB o(255, 120, 0), od(200, 80, 0);
+  fb.disc(x - 3.5f, y + 1, 4.5f, od); fb.disc(x + 3.5f, y + 1, 4.5f, od); fb.disc(x, y + 1, 5.5f, o);
+  fb.fillRect((int)x - 1, (int)y - 7, 2, 3, RGB(60, 150, 50));
+  float fl = 0.7f + 0.3f * sinf(ms * 0.02f) * sinf(ms * 0.013f);
+  // carved face: dark cut-outs with a flickering candle glow inside
+  RGB eye = mix(RGB(90, 30, 0), RGB(255, 240, 140), fl);
+  tri(fb, x - 5, y + 0.5f, x - 0.8f, y + 0.5f, x - 2.9f, y - 3, eye);
+  tri(fb, x + 0.8f, y + 0.5f, x + 5, y + 0.5f, x + 2.9f, y - 3, eye);
+  for (int k = -4; k <= 4; k++) {
+    fb.set((int)x + k, (int)y + 3, eye);
+    if (k % 2 == 0) fb.set((int)x + k, (int)y + 4, eye);
+  }
+}
+
+void iconHeart(Framebuffer &fb, float x, float y, uint32_t ms) {
+  float s = 1.0f + 0.12f * sinf(ms / 1000.0f * 2 * kPi * 1.2f);  // heartbeat
+  const RGB r(255, 50, 90);
+  fb.disc(x - 3.2f * s, y - 2, 3.6f * s, r); fb.disc(x + 3.2f * s, y - 2, 3.6f * s, r);
+  tri(fb, x - 6.8f * s, y - 1, x + 6.8f * s, y - 1, x, y + 6.5f * s, r);
+  fb.disc(x - 4, y - 3.5f, 1.0f, RGB(255, 190, 210));
+}
+
+void iconShamrock(Framebuffer &fb, float x, float y, uint32_t) {
+  const RGB g(40, 200, 80), gd(20, 140, 50);
+  // three heart-shaped leaves (two lobes each) around the centre
+  for (int k = 0; k < 3; k++) {
+    float a = -kPi / 2 + k * 2 * kPi / 3, lx = x + cosf(a) * 4.2f, ly = y - 1.5f + sinf(a) * 4.2f;
+    float px = -sinf(a), py = cosf(a);
+    fb.disc(lx + px * 1.5f, ly + py * 1.5f, 2.1f, g);
+    fb.disc(lx - px * 1.5f, ly - py * 1.5f, 2.1f, g);
+    fb.disc((lx + x) / 2, (ly + y - 1.5f) / 2, 1.3f, g);
+  }
+  fb.disc(x, y - 1.5f, 1.0f, gd);
+  fb.line(x, y + 1, x + 2, y + 7, 1.2f, gd);
+}
+
+void iconEgg(Framebuffer &fb, float x, float y, uint32_t) {
+  for (int yy = -7; yy <= 7; yy++)
+    for (int xx = -6; xx <= 6; xx++) {
+      float ry = yy < 0 ? 7.5f : 6.5f;
+      if ((xx * xx) / 30.0f + (yy * yy) / (ry * ry) <= 1.0f) {
+        RGB c = RGB(170, 220, 255);
+        if (yy == -2 || yy == -1) c = RGB(255, 150, 200);
+        if (yy == 3 || yy == 4) c = (xx + yy) % 2 ? RGB(255, 240, 120) : RGB(200, 255, 170);
+        fb.set((int)x + xx, (int)y + yy, c);
+      }
+    }
+}
+
+void iconTurkey(Framebuffer &fb, float x, float y, uint32_t ms) {
+  static const RGB fan[] = {RGB(200, 60, 30), RGB(240, 150, 30), RGB(250, 210, 60), RGB(240, 150, 30), RGB(200, 60, 30)};
+  for (int i = 0; i < 5; i++) {
+    float a = kPi + (i + 0.5f) * kPi / 5;
+    fb.disc(x + cosf(a) * 5, y + 1 + sinf(a) * 5, 2.4f, fan[i]);
+  }
+  fb.disc(x, y + 2, 4, RGB(130, 75, 40));
+  bool bob = (ms / 250) % 2;
+  fb.disc(x + 3, y - 2 + bob, 1.8f, RGB(150, 95, 60));
+  fb.set((int)x + 5, (int)y - 2 + bob, RGB(255, 200, 40));
+  fb.set((int)x + 4, (int)y - 1 + bob, RGB(230, 40, 40));
+  fb.vline((int)x - 1, (int)y + 6, 2, RGB(250, 200, 60)); fb.vline((int)x + 1, (int)y + 6, 2, RGB(250, 200, 60));
+}
+
+void iconFlag(Framebuffer &fb, float x, float y, uint32_t ms) {
+  float t = ms / 1000.0f;
+  for (int col = 0; col < 15; col++) {
+    int wave = (int)lroundf(sinf(t * 4 - col * 0.5f) * 0.8f);
+    for (int row = 0; row < 10; row++) {
+      RGB c = (row % 2 == 0) ? RGB(220, 40, 50) : RGB(240, 240, 245);
+      if (col < 7 && row < 5) c = ((col + row) % 2 == 0 && col % 2 == 1) ? RGB(255, 255, 255) : RGB(40, 70, 200);
+      fb.set((int)x - 7 + col, (int)y - 5 + row + wave, c);
+    }
+  }
+  fb.vline((int)x - 8, (int)y - 6, 14, RGB(200, 200, 200));
+}
+
+void iconMenorah(Framebuffer &fb, float x, float y, uint32_t ms) {
+  const RGB gold(230, 190, 80);
+  fb.hline((int)x - 8, (int)y + 2, 17, gold);
+  fb.vline((int)x, (int)y + 2, 5, gold);
+  fb.hline((int)x - 3, (int)y + 7, 7, gold);
+  for (int k = -4; k <= 4; k++) {
+    int cx = (int)x + k * 2;
+    int top = k == 0 ? (int)y - 5 : (int)y - 3;
+    fb.vline(cx, top, (int)y + 2 - top, RGB(170, 200, 255));
+    bool fl = ((ms / 110) + k) % 2;
+    fb.set(cx, top - 1, fl ? RGB(255, 220, 70) : RGB(255, 160, 40));
+  }
+}
+
+void iconBurst(Framebuffer &fb, float x, float y, uint32_t ms) {
+  static const RGB cols[] = {RGB(255, 80, 80), RGB(80, 200, 255), RGB(255, 220, 60), RGB(180, 90, 255), RGB(80, 255, 140)};
+  float spin = ms / 1000.0f;
+  float grow = fmodf(ms / 900.0f, 1.0f);
+  for (int i = 0; i < 10; i++) {
+    float a = spin + i * 2 * kPi / 10, r = 3 + 4.5f * grow;
+    fb.line(x + cosf(a) * (r - 2.5f), y + sinf(a) * (r - 2.5f), x + cosf(a) * r, y + sinf(a) * r, 1.0f, cols[i % 5], 1 - grow * 0.5f);
+  }
+  fb.disc(x, y, 1.5f, RGB(255, 255, 255));
+}
+
+void iconMask(Framebuffer &fb, float x, float y, uint32_t ms) {
+  const RGB p(150, 60, 220), gold(250, 200, 40);
+  fb.disc(x - 3.5f, y, 4.2f, p); fb.disc(x + 3.5f, y, 4.2f, p);
+  fb.disc(x - 3.5f, y, 1.6f, RGB(0, 0, 0)); fb.disc(x + 3.5f, y, 1.6f, RGB(0, 0, 0));
+  fb.hline((int)x - 7, (int)y - 4, 15, gold);
+  float sway = sinf(ms / 300.0f);
+  fb.line(x + 6, y - 3, x + 8 + sway, y - 8, 1.2f, RGB(40, 190, 80));
+  fb.line(x + 5, y - 3, x + 5 + sway, y - 9, 1.0f, gold);
+}
+
+void iconFlower(Framebuffer &fb, float x, float y, uint32_t ms, const RGB *petals, int n, RGB center) {
+  float spin = ms / 2500.0f;
+  for (int i = 0; i < 8; i++) {
+    float a = spin + i * kPi / 4;
+    fb.disc(x + cosf(a) * 4, y + sinf(a) * 4, 2.6f, petals[i % n]);
+  }
+  fb.disc(x, y, 2.6f, center);
+}
+
+void iconPapel(Framebuffer &fb, float x, float y, uint32_t ms) {
+  static const RGB cols[] = {RGB(0, 170, 80), RGB(240, 240, 240), RGB(220, 30, 40)};
+  fb.line(x - 8, y - 6, x + 8, y - 6, 1.0f, RGB(200, 200, 200));
+  for (int k = 0; k < 3; k++) {
+    int fx = (int)x - 7 + k * 5;
+    int fl = (int)lroundf(sinf(ms / 250.0f + k) * 0.8f);
+    for (int r = 0; r < 10; r++)
+      for (int q = 0; q < 4; q++) {
+        if ((r == 3 || r == 5) && (q == 1 || q == 2)) continue;  // cut-outs
+        if (r == 9 && q % 2) continue;
+        fb.set(fx + q + (r > 5 ? fl : 0), (int)y - 5 + r, cols[k]);
+      }
+  }
+}
+
+void iconTulips(Framebuffer &fb, float x, float y, uint32_t ms) {
+  static const RGB cols[] = {RGB(255, 100, 170), RGB(190, 120, 255), RGB(255, 80, 80)};
+  for (int k = 0; k < 3; k++) {
+    float fx = x - 5 + k * 5, sway = sinf(ms / 600.0f + k) * 0.6f;
+    fb.line(fx, y + 7, fx + sway, y - 1, 1.0f, RGB(60, 170, 70));
+    fb.disc(fx + sway, y - 3 - (k == 1 ? 2 : 0), 2.4f, cols[k]);
+    fb.set((int)(fx + sway), (int)(y - 6 - (k == 1 ? 2 : 0)), cols[k]);
+  }
+}
+
+void iconTie(Framebuffer &fb, float x, float y, uint32_t) {
+  const RGB b(40, 110, 220), s(140, 190, 255);
+  tri(fb, x - 3, y - 7, x + 3, y - 7, x, y - 4, b);
+  tri(fb, x - 1.5f, y - 4, x + 1.5f, y - 4, x - 3.5f, y + 5, b);
+  tri(fb, x + 1.5f, y - 4, x + 3.5f, y + 5, x - 3.5f, y + 5, b);
+  tri(fb, x - 3.5f, y + 5, x + 3.5f, y + 5, x, y + 8, b);
+  for (int k = -2; k <= 6; k += 3) fb.line(x - 3, y + k + 1, x + 3, y + k - 1, 1.0f, s, 0.8f);
+}
+
+void iconApple(Framebuffer &fb, float x, float y, uint32_t) {
+  fb.disc(x - 2.2f, y + 1, 4.5f, RGB(220, 35, 40)); fb.disc(x + 2.2f, y + 1, 4.5f, RGB(220, 35, 40));
+  fb.disc(x - 3, y - 1, 1.2f, RGB(255, 140, 140));
+  fb.line(x, y - 3, x + 1, y - 6, 1.0f, RGB(110, 70, 30));
+  fb.disc(x + 3, y - 5.5f, 1.6f, RGB(60, 190, 60));
+}
+
+void iconMarigold(Framebuffer &fb, float x, float y, uint32_t ms) {
+  static const RGB petals[] = {RGB(255, 150, 0), RGB(255, 190, 30)};
+  iconFlower(fb, x, y - 1, ms, petals, 2, RGB(200, 90, 0));
+  fb.disc(x, y - 1, 1.4f, RGB(255, 120, 0));
+}
+
+void iconBell(Framebuffer &fb, float x, float y, uint32_t) {
+  RGB gold(255, 200, 0), shine(255, 240, 150);
+  fb.disc(x, y - 6.5f, 1.2f, gold);
+  fb.disc(x, y - 2, 4.4f, gold);
+  tri(fb, x - 4.4f, y - 2, x + 4.4f, y - 2, x - 7, y + 4.5f, gold);
+  tri(fb, x + 4.4f, y - 2, x + 7, y + 4.5f, x - 7, y + 4.5f, gold);
+  fb.line(x - 7.5f, y + 4.8f, x + 7.5f, y + 4.8f, 1.4f, gold);
+  fb.disc(x, y + 6.8f, 1.6f, shine);
+}
 }  // namespace
 
 // ------------------------------------------------------------------ public
 static const char *const kNames[] = {
   "none", "newyear", "valentine", "mardigras", "stpatrick", "easter", "fiesta", "cinco", "mothersday",
   "memorial", "fathersday", "july4", "school", "halloween", "muertos", "veterans", "thanksgiving",
-  "hanukkah", "christmas",
+  "hanukkah", "christmas", "birthday",
 };
 
 const char *seasonName(Season s) { return kNames[(int)s]; }
@@ -490,11 +777,31 @@ int hanukkahNight(int y, int m, int d, bool afterSunset) {
   return 0;
 }
 
-Season seasonFor(int y, int m, int d) {
+// Is day `dn` part of the long weekend around a fixed-date federal holiday
+// (day number h)? A holiday on Saturday is observed Friday and on Sunday is
+// observed Monday, so the observed day and its weekend count too:
+//   Fri: Fri-Sun   Sat: Fri-Sun   Sun: Sat-Mon   Mon: Sat-Mon   Tue-Thu: the day
+bool holidayWeekend(long dn, long h) {
+  int wd = (int)((h % 7 + 11) % 7);  // 0 = Sunday
+  long a = h, b = h;
+  if (wd == 5) b = h + 2;
+  else if (wd == 6) { a = h - 1; b = h + 1; }
+  else if (wd == 0) { a = h - 1; b = h + 1; }
+  else if (wd == 1) a = h - 2;
+  return dn >= a && dn <= b;
+}
+
+Season seasonFor(int y, int m, int d, int bm, int bd) {
   long dn = dayNumber(y, m, d);
+  if (bm >= 1 && bm <= 12 && bd >= 1) {
+    int bday = bd;
+    if (bm == 2 && bd == 29 && daysInMonth(y, 2) == 28) bday = 28;  // leap-day birthdays
+    if (m == bm && d == bday) return Season::Birthday;
+  }
   auto between = [&](int m0, int d0, int m1, int d1) { return dn >= dayNumber(y, m0, d0) && dn <= dayNumber(y, m1, d1); };
 
-  if ((m == 12 && d == 31) || (m == 1 && d == 1)) return Season::NewYear;
+  // New Year's Eve, plus New Year's Day's long weekend (Dec 30 - Jan 3 at most)
+  if ((m == 12 && d == 31) || holidayWeekend(dn, dayNumber(m == 12 ? y + 1 : y, 1, 1))) return Season::NewYear;
   if (m == 2 && d == 14) return Season::Valentine;            // the day itself always wins
   long fat = easter(y) - 47;                                   // Fat Tuesday
   if (dn >= fat - 6 && dn <= fat) return Season::MardiGras;
@@ -510,16 +817,19 @@ Season seasonFor(int y, int m, int d) {
   if (dn >= mem - 2 && dn <= mem) return Season::MemorialDay;
   long dad = nthWeekday(y, 6, 0, 3);
   if (dn >= dad - 6 && dn <= dad) return Season::FathersDay;
-  if (between(7, 1, 7, 4)) return Season::July4;
+  if (between(7, 1, 7, 4) || holidayWeekend(dn, dayNumber(y, 7, 4))) return Season::July4;
   if (between(8, 1, 8, 20)) return Season::BackToSchool;
   if (between(10, 24, 10, 31)) return Season::Halloween;
   if (between(11, 1, 11, 2)) return Season::DiaDeMuertos;
-  if (m == 11 && d == 11) return Season::VeteransDay;
+  if (holidayWeekend(dn, dayNumber(y, 11, 11))) return Season::VeteransDay;
   long turkey = nthWeekday(y, 11, 4, 4);
-  if (dn >= turkey - 6 && dn <= turkey) return Season::Thanksgiving;
-  if (m == 12 && (d == 24 || d == 25)) return Season::Christmas;  // Christmas Eve/Day first
+  if (dn >= turkey - 6 && dn <= turkey + 3) return Season::Thanksgiving;  // through the long weekend
+  long xmas = dayNumber(y, 12, 25);
+  int xwd = weekday(y, 12, 25);
+  long observed = xwd == 6 ? xmas - 1 : (xwd == 0 ? xmas + 1 : xmas);
+  if ((m == 12 && (d == 24 || d == 25)) || dn == observed) return Season::Christmas;  // Eve, Day, day off first
   if (hanukkahNight(y, m, d, true) > 0 || hanukkahNight(y, m, d, false) > 0) return Season::Hanukkah;
-  if (between(12, 1, 12, 25)) return Season::Christmas;
+  if (between(12, 1, 12, 25) || holidayWeekend(dn, xmas)) return Season::Christmas;  // + Christmas weekend
   return Season::None;
 }
 
@@ -548,9 +858,44 @@ bool drawSeason(Framebuffer &fb, Season s, const SeasonContext &c) {
       themeHanukkah(fb, c);
       break;
     case Season::Christmas: themeChristmas(fb, c); break;
+    case Season::Birthday: themeBirthday(fb, c); break;
     default: return false;
   }
   return true;
+}
+
+void drawAlarmIcon(Framebuffer &fb, Season s, int cx, int cy, uint32_t ms, int age) {
+  (void)age;
+  // shake in bursts: 0.7 s of wiggling, 0.5 s rest, with a little hop
+  uint32_t ph = ms % kShakePeriodMs;
+  float dx = 0, dy = 0;
+  if (ph < kShakeMs) {
+    dx = sinf(ph * kWiggleRadPerMs) * 1.6f;
+    dy = -fabsf(sinf(ph * 0.0045f)) * 1.5f;
+  }
+  float x = cx + dx, y = cy + dy;
+  static const RGB fiesta[] = {RGB(255, 60, 140), RGB(255, 200, 40), RGB(40, 200, 255), RGB(120, 230, 60), RGB(255, 120, 30), RGB(180, 90, 255)};
+  switch (s) {
+    case Season::Birthday: iconCake(fb, x, y, ms); break;
+    case Season::Christmas: iconTree(fb, x, y, ms); break;
+    case Season::Halloween: iconPumpkin(fb, x, y, ms); break;
+    case Season::Valentine: iconHeart(fb, x, y, ms); break;
+    case Season::StPatrick: iconShamrock(fb, x, y, ms); break;
+    case Season::Easter: iconEgg(fb, x, y, ms); break;
+    case Season::Thanksgiving: iconTurkey(fb, x, y, ms); break;
+    case Season::July4: case Season::MemorialDay: case Season::VeteransDay: iconFlag(fb, x, y, ms); break;
+    case Season::Hanukkah: iconMenorah(fb, x, y, ms); break;
+    case Season::NewYear: iconBurst(fb, x, y, ms); break;
+    case Season::MardiGras: iconMask(fb, x, y, ms); break;
+    case Season::Fiesta: iconFlower(fb, x, y, ms, fiesta, 6, RGB(255, 230, 80)); break;
+    case Season::CincoDeMayo: iconPapel(fb, x, y, ms); break;
+    case Season::DiaDeMuertos: iconMarigold(fb, x, y, ms); break;
+    case Season::MothersDay: iconTulips(fb, x, y, ms); break;
+    case Season::FathersDay: iconTie(fb, x, y, ms); break;
+    case Season::BackToSchool: iconApple(fb, x, y, ms); break;
+    case Season::None: iconSunrise(fb, cx, cy, ms); break;   // gentle, no shaking
+    default: iconBell(fb, x, y, ms); break;
+  }
 }
 
 }  // namespace cc

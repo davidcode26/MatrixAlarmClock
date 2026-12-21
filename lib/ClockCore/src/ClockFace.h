@@ -25,6 +25,9 @@ struct ClockState {
   int year = 2026, month = 1, day = 1;
   int seasonOverride = -1;      // -1 = from the date; else a Season value (simulator, test mode)
   int skyOverride = -1;         // -1 = from sunrise/sunset; 0 = force day, 1 = force night
+
+  // Birthday (from secrets.h). 0 = not set; birthYear 0 = don't show the age.
+  int birthMonth = 0, birthDay = 0, birthYear = 0;
   uint32_t millis = 0;          // free-running ms, drives animations
 
   // Weather (San Antonio, deg F)

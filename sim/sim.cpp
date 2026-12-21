@@ -7,6 +7,7 @@
 //   ./clocksim --date 2026-12-25 --time 9:05
 //   ./clocksim --forecast       the 7-day forecast screen
 //   ./clocksim --season halloween --time 21:00   one holiday theme (see Seasons.h for names)
+//   ./clocksim --birthday 1980-12-20   your birthday theme (shows the age)
 //   ./clocksim --seasons        seasons.png: every theme, day and night
 //   ./clocksim --season-tour tour.gif            every theme for 3 s each
 //   ./clocksim --time 10:15:27 --gif slide.gif --seconds 15   clock -> forecast -> clock
@@ -15,8 +16,13 @@
 //   ./clocksim --sheet          day.png: 12 times of day side by side
 //   ./clocksim --time 21:30 --gif night.gif   20 s animation (stars, meteors)
 //   ./clocksim --time 10:00 --gif day.gif --seconds 30   (birds)
-//   ./clocksim --melody 2026-12-21   alarm-2026-12-21.wav: that day's wake-up tune
-//   ./clocksim --melody 2026-12-21 --rainy   same tune with the thunder intro
+//   ./clocksim --music 2026-12-21   alarm-2026-12-21.wav: what the alarm plays that morning
+//                                   (a themed song on holidays, else the ambient music)
+//   ./clocksim --music 2026-12-21 --rainy          with thunder (songs) or rain (ambient)
+//   ./clocksim --music 2026-06-10 --birthday 1984-06-10   the birthday song
+//   ./clocksim --music 2026-12-20 --seconds 300    five minutes of ambient
+//   ./clocksim --aec-test speech.wav   echo-cancel + voice-detect test with a
+//                                      recording of you saying "okay, I'm up"
 //   ./clocksim --alarm ring --flash 0.8      lightning flash on the alarm screen
 //
 // Edit the drawing in lib/ClockCore/src/ClockFace.cpp, run `make` again, reopen the PNG.
@@ -28,7 +34,10 @@
 #include <vector>
 
 #include "ClockFace.h"
-#include "Melody.h"
+#include "EchoCanceller.h"
+#include "Music.h"
+#include "Seasons.h"
+#include "VoiceDetector.h"
 #include "png_writer.h"
 #include "gif_writer.h"
 
@@ -107,9 +116,15 @@ int main(int argc, char **argv) {
   }
 
   bool night = false, sheet = false, rainy = false, seasonsSheet = false;
+  float droneLevel = 0.7f;
   std::string seasonTour;
   std::string out = "frame.png", melodyDate, gifPath;
   float gifSeconds = 20;
+  std::string aecSpeech, aecFile;
+  bool secondsGiven = false;
+  int aecDelay = 608, aecTaps = 512, aecRate = 8000;  // taps at 16 kHz: 256 at the clock's 8 kHz
+  float aecBand = 1200, aecMu = 0.5f;
+  float aecDrive = 1.4f, vadK = 1.8f, vadMs = 240, vadRef = 3.0f, vadLow = 1400;
   int gifFps = 12;
 
   for (int i = 1; i < argc; i++) {
@@ -134,6 +149,8 @@ int main(int argc, char **argv) {
     else if (a == "--wmo") st.sky = skyFromWmo(atoi(next()), st.precipChance);
     else if (a == "--rain") { st.precipChance = atoi(next()); if (st.precipChance >= 30) st.sky = skyFromWmo(3, st.precipChance); }
     else if (a == "--ms") st.millis = (uint32_t)atol(next());
+    else if (a == "--msec") st.msOfSecond = atoi(next());
+    else if (a == "--level") droneLevel = (float)atof(next());  // ambient loudness, as kDroneLevel on the clock  // fraction of the second (e.g. mid-scroll)
     else if (a == "--alarm") {
       const char *v = next();
       st.alarm = !strcmp(v, "listen") ? AlarmPhase::Listening : AlarmPhase::Ringing;
@@ -164,6 +181,9 @@ int main(int argc, char **argv) {
       st.seasonOverride = (int)seasonFromName(v);
       if (st.seasonOverride == 0 && strcmp(v, "none")) { fprintf(stderr, "unknown season %s\n", v); return 1; }
     }
+    else if (a == "--birthday") {  // YYYY-MM-DD (year 0 = no age)
+      if (sscanf(next(), "%d-%d-%d", &st.birthYear, &st.birthMonth, &st.birthDay) != 3) { fprintf(stderr, "use --birthday YYYY-MM-DD\n"); return 1; }
+    }
     else if (a == "--seasons") seasonsSheet = true;
     else if (a == "--season-tour") seasonTour = next();
     else if (a == "--night") night = true;
@@ -172,9 +192,21 @@ int main(int argc, char **argv) {
     else if (a == "--noweather") st.weatherValid = false;
     else if (a == "--sheet") sheet = true;
     else if (a == "--gif") gifPath = next();
-    else if (a == "--seconds") gifSeconds = atof(next());
+    else if (a == "--seconds") { gifSeconds = atof(next()); secondsGiven = true; }
     else if (a == "--fps") gifFps = atoi(next());
-    else if (a == "--melody") melodyDate = next();
+    else if (a == "--melody" || a == "--music") melodyDate = next();
+    else if (a == "--aec-test") aecSpeech = next();
+    else if (a == "--aec-file") aecFile = next();
+    else if (a == "--aec-mu") aecMu = atof(next());  // a capture from the clock (tools/capture_audio.py)
+    else if (a == "--aec-delay") aecDelay = atoi(next());  // speaker-to-mic delay in samples
+    else if (a == "--aec-taps") aecTaps = atoi(next());    // echo filter length
+    else if (a == "--aec-rate") aecRate = atoi(next());
+    else if (a == "--aec-drive") aecDrive = atof(next());
+    else if (a == "--aec-band") aecBand = atof(next());    // cancel echo above this (Hz); 0 = full band
+    else if (a == "--vad-k") vadK = atof(next());          // voice detector ratio threshold
+    else if (a == "--vad-ms") vadMs = atof(next());        // ms of voice needed
+    else if (a == "--vad-ref") vadRef = atof(next());
+    else if (a == "--vad-band") vadLow = atof(next());    // low edge of the speech band (Hz)  // speaker distortion: tanh drive (0 = clean)    // 8000 (as on the clock) or 16000
     else if (a == "--out" || a == "-o") out = next();
     else { fprintf(stderr, "unknown option %s (see top of sim.cpp)\n", a.c_str()); return 1; }
   }
@@ -186,25 +218,9 @@ int main(int argc, char **argv) {
     st.forecast[0].sky = st.sky;
   }
 
-  // ---- melody to WAV
-  if (!melodyDate.empty()) {
-    int y, m, d;
-    if (sscanf(melodyDate.c_str(), "%d-%d-%d", &y, &m, &d) != 3) { fprintf(stderr, "use YYYY-MM-DD\n"); return 1; }
-    Melody mel;
-    mel.begin(y, m, d, 16000, rainy);
-    std::string wav = "alarm-" + melodyDate + (rainy ? "-rainy" : "") + ".wav";
-    std::vector<int16_t> pcm;
-    // three passes of the tune, getting louder, like the real alarm
-    for (int pass = 0; pass < 3; pass++) {
-      mel.restart(0.35f + 0.3f * pass);
-      int16_t buf[256];
-      while (!mel.finished()) {
-        mel.render(buf, 256);
-        pcm.insert(pcm.end(), buf, buf + 256);
-      }
-      pcm.insert(pcm.end(), 16000 * 2, 0);  // listening gap
-    }
-    FILE *f = fopen(wav.c_str(), "wb");
+  auto writeWav = [](const std::string &path, const std::vector<int16_t> &pcm) {
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f) return;
     uint32_t dataLen = (uint32_t)pcm.size() * 2, sr = 16000;
     auto w32 = [&](uint32_t v) { fwrite(&v, 4, 1, f); };
     auto w16 = [&](uint16_t v) { fwrite(&v, 2, 1, f); };
@@ -213,7 +229,237 @@ int main(int argc, char **argv) {
     fwrite("data", 1, 4, f); w32(dataLen);
     fwrite(pcm.data(), 2, pcm.size(), f);
     fclose(f);
-    printf("wrote %s  (%s)\n", wav.c_str(), mel.description());
+  };
+
+  // ---- the alarm's music for a date, to WAV
+  if (!melodyDate.empty()) {
+    int y, m, d;
+    if (sscanf(melodyDate.c_str(), "%d-%d-%d", &y, &m, &d) != 3) { fprintf(stderr, "use YYYY-MM-DD\n"); return 1; }
+    Season se = st.seasonOverride >= 0 ? (Season)st.seasonOverride : seasonFor(y, m, d, st.birthMonth, st.birthDay);
+    std::string wav = out != "frame.png" ? out : "alarm-" + melodyDate + (rainy ? "-rainy" : "") + ".wav";
+    std::vector<int16_t> pcm;
+    int16_t buf[256];
+    ThemeSong song;
+    AlarmBell bell;  // rings with the shaking icon, as on the clock
+    bell.begin(16000);
+    auto msAt = [&]() { return (uint32_t)(pcm.size() / 16); };
+    if (song.begin(se, y, m, d, 16000, rainy)) {
+      // three rounds, getting louder, with the listening gaps, like the real alarm
+      for (int pass = 0; pass < 3; pass++) {
+        song.restart(0.35f + 0.3f * pass);
+        while (!song.finished()) {
+          song.render(buf, 256);
+          bell.add(buf, 256, msAt(), (0.35f + 0.3f * pass) / 0.7f);
+          pcm.insert(pcm.end(), buf, buf + 256);
+        }
+        for (int k = 0; k < 16000 * 3 / 256; k++) {  // the listening pause: just the bell
+          memset(buf, 0, sizeof(buf));
+          bell.add(buf, 256, msAt(), (0.35f + 0.3f * pass) / 0.7f);
+          pcm.insert(pcm.end(), buf, buf + 256);
+        }
+      }
+      printf("wrote %s  (%s theme: %s)\n", wav.c_str(), seasonName(se), song.description());
+    } else {
+      Ambient amb;
+      amb.begin(y, m, d, 16000, rainy);
+      float secs = secondsGiven ? gifSeconds : 150;
+      int total = (int)(secs * 16000);
+      for (int i = 0; i < total; i += 256) {
+        amb.setLevel(droneLevel);  // steady, like the clock (kDroneLevel there)
+        amb.render(buf, 256);
+        bell.add(buf, 256, msAt(), 0.8f);
+        pcm.insert(pcm.end(), buf, buf + 256);
+      }
+      printf("wrote %s  (%.0f s of %s)\n", wav.c_str(), secs, amb.description());
+    }
+    writeWav(wav, pcm);
+    return 0;
+  }
+
+  // ---- replay a capture from the clock through the clock's own listening code
+  if (!aecFile.empty()) {
+    FILE *f = fopen(aecFile.c_str(), "rb");
+    if (!f) { fprintf(stderr, "can't open %s\n", aecFile.c_str()); return 1; }
+    fseek(f, 44, SEEK_SET);
+    std::vector<int16_t> ref, mic;
+    int16_t fr[3];
+    while (fread(fr, 2, 3, f) == 3) { ref.push_back(fr[0]); mic.push_back((int16_t)(((int)fr[1] + fr[2]) / 2)); }
+    fclose(f);
+    const int n = (int)ref.size() / 256 * 256;
+    HalfRate rh, mh;
+    HighPass4 rb(8000, 1200), mb(8000, 1200);
+    EchoCanceller aec;
+    aec.begin(8000, [](size_t z) { return calloc(1, z); }, aecTaps / 2, 400);
+    aec.mu = aecMu;
+    VoiceDetector song, pause;
+    song.begin(8000); song.setBand(1400, 3500); song.minZcr = 0.16f; song.maxZcr = 0.9f; song.minRms = 30;
+    song.voiceMsToTrigger = vadMs; song.ratioK = vadK; song.refK = vadRef; song.ignoreMs = 2000;
+    pause.begin(8000); pause.setBand(1400, 3500); pause.minZcr = 0.16f; pause.maxZcr = 0.9f; pause.minRms = 20;
+    pause.snrRatio = 2.2f; pause.voiceMsToTrigger = 300; pause.ignoreMs = 300;
+    int16_t r8[128], m8[128], rB[128], mB[128], c8[128];
+    double sm = 0, sc = 0, smf = 0;
+    std::vector<int16_t> out(n / 2);
+    for (int i = 0; i < n; i += 256) {
+      rh.process(&ref[i], r8, 256); mh.process(&mic[i], m8, 256);
+      rb.process(r8, rB, 128); mb.process(m8, mB, 128);
+      aec.process(r8, m8, rB, mB, c8, 128);
+      memcpy(&out[i / 2], c8, 256);
+      for (int k = 0; k < 128; k++) { sm += (double)mB[k] * mB[k]; sc += (double)c8[k] * c8[k]; }
+      bool music = false;
+      for (int k = 0; k < 128 && !music; k++) music = ref[i + 2 * k] != 0;
+      float t = i / 16000.0f;
+      if (music && !aec.ready()) song.startWindow();  // as the clock does (echoReady)
+      else if (music) { if (song.feed(c8, mB, rB, 128)) { printf("  voice heard over music at %.2f s\n", t); song.startWindow(); } }
+      else if (pause.feed(c8, 128)) { printf("  voice heard in silence at %.2f s\n", t); pause.startWindow(); }
+      if ((i + 256) % 16000 < 256) {
+        printf("%5.1f s: band echo removed %5.1f dB (mic %6.0f, left %6.0f rms), delay %s %d, meter %.2f\n", t,
+               10 * log10((sm + 1) / (sc + 1)), sqrt(sm / 8000), sqrt(sc / 8000), aec.delaySamples() >= 0 ? "found" : "guess",
+               aec.delaySamples() >= 0 ? aec.delaySamples() * 2 : aec.bestLagSamples() * 2, music ? song.level() : pause.level());
+        sm = sc = 0;
+      }
+    }
+    (void)smf;
+    std::vector<int16_t> up(n);
+    for (int i = 0; i < n; i++) up[i] = out[i / 2];
+    writeWav("aec-file-clean.wav", up);
+    printf("wrote aec-file-clean.wav (speech band after echo cancelling)\n");
+    return 0;
+  }
+
+  // ---- echo cancellation + voice detection test
+  if (!aecSpeech.empty()) {
+    // speech recording: 16 kHz mono 16-bit WAV
+    std::vector<int16_t> speech;
+    {
+      FILE *f = fopen(aecSpeech.c_str(), "rb");
+      if (!f) { fprintf(stderr, "can't open %s\n", aecSpeech.c_str()); return 1; }
+      fseek(f, 44, SEEK_SET);
+      int16_t v;
+      while (fread(&v, 2, 1, f) == 1) speech.push_back(v);
+      fclose(f);
+    }
+    const int sr = 16000, total = 75 * sr / 256 * 256;
+    const int speakAt[2] = {50 * sr, 64 * sr};
+    // Synthetic room: speaker 5 cm from the mics (loud, slightly distorted
+    // direct sound after 38 ms of buffering), a few reflections, and a reverb
+    // tail longer than the echo filter can model.
+    std::vector<float> ir(1800, 0.0f);
+    const int lat = aecDelay;
+    ir[0] = 1.0f; ir[23] = 0.35f; ir[61] = -0.22f; ir[140] = 0.15f; ir[233] = -0.1f;
+    uint32_t r = 12345;
+    auto rnd = [&]() { r ^= r << 13; r ^= r >> 17; r ^= r << 5; return (int32_t)r / 2147483648.0f; };
+    for (int k = 250; k < 1800; k++) ir[k] = 0.06f * rnd() * expf(-(k - 250) / 500.0f);
+    Ambient amb;
+    amb.begin(st.year, st.month, st.day, sr, rainy);
+    amb.setFadeSeconds(8);
+    amb.setLevel(1.0f);
+    std::vector<int16_t> ref(total), mic(total), clean(total);
+    // --season NAME: test with that theme's song instead (played back to
+    // back at full volume, like the alarm while it plays)
+    ThemeSong songT;
+    bool useSong = st.seasonOverride > 0 && songT.begin((Season)st.seasonOverride, st.year, st.month, st.day, sr, rainy);
+    if (useSong) { songT.restart(1.0f); printf("music: %s\n", songT.description()); }
+    for (int i = 0; i < total; i += 256) {
+      if (useSong) {
+        if (songT.finished()) songT.restart(1.0f);
+        songT.render(&ref[i], 256);
+      } else {
+        amb.render(&ref[i], 256);
+      }
+    }
+    std::vector<float> spk(total);
+    for (int i = 0; i < total; i++) { float x = ref[i] / 32768.0f; spk[i] = aecDrive > 0 ? tanhf(aecDrive * x) / aecDrive : x; }
+    double eEcho = 0, eSpeech = 0;
+    int nSpeech = 0;
+    for (int i = 0; i < total; i++) {
+      float e = 0;
+      for (int k = 0; k < 1800; k++) {
+        int j = i - lat - k;
+        if (j < 0) break;
+        if (ir[k] != 0) e += ir[k] * spk[j];
+      }
+      e *= 0.9f * 32768.0f;        // echo at the mics: close to full scale
+      float v = 0;
+      for (int s = 0; s < 2; s++) {
+        int j = i - speakAt[s];
+        if (j >= 0 && j < (int)speech.size()) v = speech[j] * (s == 0 ? 0.12f : 0.06f);  // 2nd time: quieter
+      }
+      if (i > 10 * sr && i < speakAt[0]) eEcho += (double)e * e;
+      if (v != 0) { eSpeech += (double)v * v; nSpeech++; }
+      float m = e + v + rnd() * 40.0f;
+      mic[i] = (int16_t)fmaxf(-32768, fminf(32767, m));
+    }
+    printf("echo %.1f dB above the speech (full band)\n",
+           10 * log10((eEcho / (speakAt[0] - 10 * sr)) / (eSpeech / (nSpeech ? nSpeech : 1))));
+    // the clock halves the rate before echo cancelling (see HalfRate)
+    const int dec = aecRate == 8000 ? 2 : 1, ar = sr / dec;
+    std::vector<int16_t> refA(total / dec), micA(total / dec), cleanA(total / dec);
+    if (dec == 2) {
+      HalfRate h1, h2;
+      h1.process(ref.data(), refA.data(), total);
+      h2.process(mic.data(), micA.data(), total);
+    } else { refA = ref; micA = mic; }
+    auto run = [&](bool useAec, const char *label) {
+      EchoCanceller aec;
+      aec.begin(ar, [](size_t n) { return calloc(1, n); }, aecTaps * 2 / dec);
+      VoiceDetector vad;
+      vad.begin(ar);
+      vad.setBand(vadLow, 3500);
+      vad.minZcr = 0.08f * sr / ar; vad.maxZcr = fminf(0.95f, 0.45f * sr / ar);  // crossings per sample scale with the rate
+      vad.minRms = 30;
+      vad.voiceMsToTrigger = vadMs;
+      vad.ignoreMs = 2000;
+      vad.ratioK = vadK;
+      vad.refK = vadRef;
+      vad.startWindow();
+      int firstTrigger = -1, falseAt = -1, lastSpeak = -1;
+      std::vector<int> hits;
+      const int totalA = total / dec, blk = 256 / dec;
+      // the clock cancels echo in the speech band only (see EchoCanceller.h)
+      std::vector<int16_t> refB(totalA), micB(totalA);
+      { HighPass4 h1((float)ar, aecBand), h2((float)ar, aecBand);
+        h1.process(refA.data(), refB.data(), totalA); h2.process(micA.data(), micB.data(), totalA); }
+      for (int i = 0; i < totalA; i += blk) {
+        if (useAec) {
+          if (aecBand > 0) aec.process(&refA[i], &micA[i], &refB[i], &micB[i], &cleanA[i], blk);
+          else aec.process(&refA[i], &micA[i], &cleanA[i], blk);
+        }
+        else memcpy(&cleanA[i], &micA[i], blk * 2);
+        const int16_t *mv = aecBand > 0 ? &micB[i] : &micA[i], *rv = aecBand > 0 ? &refB[i] : &refA[i];
+        bool trig;
+        if (useAec && !aec.ready()) { vad.startWindow(); trig = false; }  // as the clock does (echoReady)
+        else trig = useAec ? vad.feed(&cleanA[i], mv, rv, blk) : vad.feed(&cleanA[i], blk);
+        // (adaptation keeps running during speech: freezing it on false alarms made them snowball)
+        if (trig) {
+          int at = i * dec;
+          bool real = false;
+          for (int s = 0; s < 2; s++) if (at >= speakAt[s] && at < speakAt[s] + 3 * sr) { real = true; lastSpeak = s; }
+          if (real) hits.push_back(at);
+          else if (falseAt < 0) falseAt = at;
+          if (firstTrigger < 0) firstTrigger = at;
+          vad.startWindow();  // keep listening, to count everything
+          (void)lastSpeak;
+        }
+      }
+      printf("%-16s", label);
+      if (useAec) printf(" delay found %d (true %d), ERLE %.1f dB,", aec.delaySamples() * dec, lat, aec.erleDb());
+      printf(" false trigger: %s", falseAt < 0 ? "none" : "");
+      if (falseAt >= 0) printf("at %.1f s", falseAt / (float)sr);
+      for (int s = 0; s < 2; s++) {
+        int when = -1;
+        for (int h : hits) if (h >= speakAt[s] && h < speakAt[s] + 3 * sr) { when = h; break; }
+        if (when < 0) printf(", voice %d: missed", s + 1);
+        else printf(", voice %d: %.2f s", s + 1, (when - speakAt[s]) / (float)sr);
+      }
+      printf("\n");
+    };
+    run(false, "without AEC:");
+    run(true, "with AEC:");
+    writeWav("aec-mic.wav", mic);
+    writeWav("aec-ref.wav", ref);
+    for (int i = 0; i < total; i++) clean[i] = cleanA[i / dec];  // back to 16 kHz (sample-and-hold) for listening
+    writeWav("aec-clean.wav", clean);
+    printf("wrote aec-mic.wav (what the mics hear) and aec-clean.wav (after echo cancelling)\n");
     return 0;
   }
 
@@ -245,6 +491,7 @@ int main(int argc, char **argv) {
           st.millis = themeMs(se);
           ClockState keep = st;
           if (se == Season::Hanukkah) { st.year = 2026; st.month = 12; st.day = 8; }  // 4th/5th night
+          if (se == Season::Birthday && !st.birthYear) st.birthYear = st.year - 42;  // show an age
           renderScreen(fb, st, sch);
           st = keep;
           int x = gap + (i % cols) * (tile + gap), y = gap + (pass * rows + i / cols) * (tile + gap) + pass * 20;

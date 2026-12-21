@@ -11,3 +11,5 @@ sim/clocksim
 sim/*.png
 sim/*.wav
 sim/*.gif
+# audio recordings from the clock (tools/capture_audio.py): your room and voice
+capture-*.wav

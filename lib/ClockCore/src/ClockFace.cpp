@@ -1,14 +1,16 @@
-// ClockFace.cpp -- 24-hour rounded-square ring + weather + temperature bar.
+// ClockFace.cpp -- 24-hour rounded-square ring + weather + time.
 //
 // Layout (64x64):
-//   outer edge   1 px black frame, then a 2 px rounded-square ring = 24 hours,
-//                noon at top, clockwise,
-//                midnight at bottom. Coloured by schedule segment, white
-//                pointer = now. Hour ticks just inside; schedule hours labelled.
+//   outer edge   a 2 px rounded-square ring = 24 hours, noon at top,
+//                clockwise, midnight at bottom. Coloured by schedule segment
+//                with half-hour blends; the current hour's number just inside it.
+//                Wake, sunset and bed hours labelled just inside.
 //   top-left     weather icon (18x18)
-//   top-right    current temperature, coloured hot/cold
-//   middle       low..high bar with a pointer at the current temperature
-//   bottom       small digital time
+//   top-right    current temperature (2x digits), today's high and low under it
+//   middle       analog hands: a 24-hour hand (same angle as the ring) and a
+//                minute hand, antialiased, over the day and date
+//   bottom       open for the theme; the shaking alarm icon while ringing
+//   Foreground pieces get a thin black outline so they read over the themes.
 #include "ClockFace.h"
 #include "Font3x5.h"
 #include <stdio.h>
@@ -21,7 +23,7 @@ namespace cc {
 namespace {
 
 const float kCx = 32.0f, kCy = 32.0f;
-const float kRingH = 30.0f;  // centre line 2 px in -> ring on pixels 1-2, pixel 0 left black for the pointer
+const float kRingH = 31.0f;  // centre line 1 px in -> ring on the two outermost pixels
 const float kRingR = 8.0f;
 const float kPi = 3.14159265f;
 
@@ -137,6 +139,34 @@ inline float hourToT(float hours) {
   return t - floorf(t);
 }
 
+// Hour number text: 1-12 twice round (noon and midnight are both 12).
+void hourLabel(int h, char *lb, size_t n) {
+  int hh = h % 12 == 0 ? 12 : h % 12;
+  snprintf(lb, n, "%d", hh);
+}
+
+// Centre of the hour number for whole hour h (0..23): on a square just inside
+// the ring, six hours to a side, with 3, 9, 15 and 21 tucked into the corners.
+void numPoint(int h, float &x, float &y) {
+  const float E = 26.0f, C = 25.0f;  // edge and corner distance from the centre
+  static const float cx[4] = {-1, 1, 1, -1}, cy[4] = {-1, -1, 1, 1};
+  int k = ((h - 9) % 24 + 24) % 24;  // hours since the top-left corner
+  int side = k / 6, step = k % 6;
+  float ax = cx[side] * C, ay = cy[side] * C;
+  float bx = cx[(side + 1) % 4] * C, by = cy[(side + 1) % 4] * C;
+  float f = step / 6.0f;
+  x = ax + (bx - ax) * f;
+  y = ay + (by - ay) * f;
+  if (step) {  // along a side: sit on the edge line
+    if (side == 0) y = -E; else if (side == 1) x = E; else if (side == 2) y = E; else x = -E;
+  }
+  x += kCx;
+  y += kCy;
+  // keep a wide number (10, 11, 12) clear of the rounded corners
+  if (x < 9) x = 9;
+  if (x > 55) x = 55;
+}
+
 // Temperature colour: purple-blue (cold) .. red (hot).
 RGB tempColor(float f) {
   struct Stop { float f; RGB c; };
@@ -247,40 +277,6 @@ void drawWeatherIcon(Framebuffer &fb, int ox, int oy, const ClockState &st, bool
   }
 }
 
-void drawBell(Framebuffer &fb, int ox, int oy, uint32_t ms) {
-  float tilt = ((ms / 180) % 2) ? 0.9f : -0.9f;
-  RGB gold(255, 200, 0), shine(255, 240, 150);
-  float cx = ox + 9 + tilt, top = oy + 3;
-  fb.disc(cx, top + 0.5f, 1.2f, gold);
-  fb.disc(cx, top + 6, 4.6f, gold);
-  fb.triangle(cx - 4.6f, top + 6, cx + 4.6f, top + 6, cx - 7, top + 12.5f, gold);
-  fb.triangle(cx + 4.6f, top + 6, cx + 7, top + 12.5f, cx - 7, top + 12.5f, gold);
-  fb.line(cx - 7.5f, top + 12.8f, cx + 7.5f, top + 12.8f, 1.4f, gold);
-  fb.disc(cx - tilt * 1.5f, top + 14.8f, 1.6f, shine);
-  fb.line(cx - 2.2f, top + 4, cx - 3.2f, top + 9, 1.0f, shine, 0.7f);
-  // ringing waves
-  if ((ms / 360) % 2) {
-    fb.line(ox + 0.5f, oy + 5, ox + 0.5f, oy + 10, 1, RGB(255, 120, 0));
-    fb.line(ox + 17.5f, oy + 5, ox + 17.5f, oy + 10, 1, RGB(255, 120, 0));
-  }
-}
-
-void drawMic(Framebuffer &fb, int ox, int oy, float level) {
-  RGB body(230, 230, 240), green(40, 230, 90);
-  fb.disc(ox + 9, oy + 4.5f, 3.2f, body);
-  fb.fillRect(ox + 6, oy + 4, 7, 6, body);
-  fb.disc(ox + 9, oy + 9.5f, 3.2f, body);
-  fb.line(ox + 4, oy + 9, ox + 4, oy + 10.5f, 1, body);
-  fb.line(ox + 14, oy + 9, ox + 14, oy + 10.5f, 1, body);
-  fb.line(ox + 4.5f, oy + 12, ox + 13.5f, oy + 12, 1, body);
-  fb.line(ox + 9, oy + 13, ox + 9, oy + 15.5f, 1, body);
-  fb.line(ox + 6, oy + 16, ox + 12, oy + 16, 1, body);
-  // level bar under the mic
-  int w = (int)(level * 18 + 0.5f);
-  if (w > 18) w = 18;
-  fb.fillRect(ox, oy + 18, 18, 1, RGB(25, 50, 30));
-  fb.fillRect(ox, oy + 18, w, 1, green);
-}
 
 
 // ------------------------------------------------------------- background
@@ -431,189 +427,256 @@ Sky skyFromWmo(int code, int precip) {
   return Sky::Cloudy;  // 3 overcast, 51-57 drizzle, anything else
 }
 
+// Copies a foreground layer onto the frame with a 1 px black outline around
+// it, so text and icons stay readable over the holiday backgrounds.
+static void overlayOutlined(Framebuffer &fb, const Framebuffer &layer, float outline = 0.85f) {
+  // One 64-bit mask per row of "solid" pixels; the outline is that mask grown
+  // by one pixel in every direction, minus the solid pixels themselves.
+  // Working on bits keeps this cheap enough to run several times a frame.
+  static uint8_t on[64 * 64];
+  uint64_t solid[64];
+  int y0 = 64, y1 = -1;
+  for (int y = 0; y < 64; y++) {
+    uint64_t row = 0;
+    for (int x = 0; x < 64; x++) {
+      RGB c = layer.get(x, y);
+      uint8_t m = c.r > c.g ? c.r : c.g;
+      if (c.b > m) m = c.b;
+      on[y * 64 + x] = m;
+      if (m >= 40) row |= 1ULL << x;
+      if (m && y < y0) y0 = y;
+      if (m) y1 = y;
+    }
+    solid[y] = row;
+  }
+  if (y1 < 0) return;
+  if (outline > 0)
+    for (int y = (y0 > 0 ? y0 - 1 : 0); y <= (y1 < 63 ? y1 + 1 : 63); y++) {
+      uint64_t grown = 0;
+      for (int dy = -1; dy <= 1; dy++) {
+        int ny = y + dy;
+        if (ny < 0 || ny > 63) continue;
+        uint64_t r = solid[ny];
+        grown |= r | (r << 1) | (r >> 1);
+      }
+      uint64_t edge = grown & ~solid[y];
+      while (edge) {
+        int x = __builtin_ctzll(edge);
+        edge &= edge - 1;
+        fb.blend(x, y, RGB(0, 0, 0), outline);
+      }
+    }
+  for (int y = y0; y <= y1; y++)
+    for (int x = 0; x < 64; x++) {
+      uint8_t m = on[y * 64 + x];
+      if (!m) continue;
+      fb.blend(x, y, layer.get(x, y), m >= 40 ? 1.0f : m / 40.0f);
+    }
+}
+
+// Ring colour at a minute of the day: the segment colour, blended over half
+// an hour centred on each change (wake, sunrise, sunset, bed).
+static RGB ringColorAt(const Schedule &sch, float minute) {
+  const float kBlend = 30.0f;
+  int si = sch.segmentAt(((int)minute + 1440) % 1440);
+  RGB col = si >= 0 ? sch.segments[si].color : RGB(60, 60, 60);
+  for (int i = 0; i < sch.numSegments; i++) {
+    const Segment &sg = sch.segments[i];
+    if (sg.startMin == sg.endMin) continue;  // empty (e.g. sun up before wake time)
+    float d = minute - sg.startMin;
+    while (d > 720) d -= 1440;
+    while (d < -720) d += 1440;
+    if (fabsf(d) < kBlend / 2) {
+      int prev = sch.segmentAt((sg.startMin - 1 + 1440) % 1440);
+      RGB from = prev >= 0 ? sch.segments[prev].color : col;
+      float u = (d + kBlend / 2) / kBlend;
+      u = u * u * (3 - 2 * u);  // smooth
+      return mix(from, sg.color, u);
+    }
+  }
+  return col;
+}
+
+// temperatures as text; 100-199 use a narrow "1" so triple digits fit
+static void tempText(char *buf, size_t n, float f) {
+  int v = (int)lroundf(f);
+  if (v >= 100 && v < 200) snprintf(buf, n, "|%02d", (v - 100) % 100);
+  else snprintf(buf, n, "%d", v);
+}
+
 void renderClock(Framebuffer &fb, const ClockState &st, const Schedule &base) {
+  const bool ringing = st.alarm != AlarmPhase::Off;
   if (!gRing.ready) gRing.build();
   const Schedule sch = st.sunKnown ? base.withSun(st.sunriseMin, st.sunsetMin) : base;
   fb.clear();
 
-  int nowMinBg = st.hour * 60 + st.minute;
+  int nowMin = st.hour * 60 + st.minute;
   bool darkSky = st.skyOverride >= 0 ? st.skyOverride == 1
-                                    : st.timeValid && (nowMinBg < sch.sunriseMin || nowMinBg >= sch.sunsetMin);
+                                    : st.timeValid && (nowMin < sch.sunriseMin || nowMin >= sch.sunsetMin);
+  Season season = Season::None;
   if (st.timeValid) {
-    // Holiday theme if today has one, otherwise the everyday sky.
-    Season season = st.seasonOverride >= 0 ? (Season)st.seasonOverride : seasonFor(st.year, st.month, st.day);
-    SeasonContext sc{st.millis, darkSky, st.year, st.month, st.day, st.hour * 60 + st.minute};
+    season = st.seasonOverride >= 0 ? (Season)st.seasonOverride
+                                    : seasonFor(st.year, st.month, st.day, st.birthMonth, st.birthDay);
+    SeasonContext sc{st.millis, darkSky, st.year, st.month, st.day, nowMin, st.birthYear, ringing};
     if (!drawSeason(fb, season, sc)) {
       if (darkSky) { drawStars(fb, st.millis); drawMeteor(fb, st.millis); }
       else drawBirds(fb, st.millis);
     }
   }
 
-  int nowMin = st.hour * 60 + st.minute;
-  float nowHours = st.hour + st.minute / 60.0f + st.second / 3600.0f;
-  int curSeg = st.timeValid ? sch.segmentAt(nowMin) : -1;
-  bool ringing = st.alarm != AlarmPhase::Off;
 
-  // ---- ring
-  float pulse = ringing ? 0.55f + 0.45f * sinf(st.millis / 1000.0f * 2 * kPi * 1.5f) : 1.0f;
+  // ---- ring: constant colours, gently pulsing while the alarm rings
+  float ringK = ringing ? 0.65f + 0.35f * sinf(st.millis / 1000.0f * 2 * kPi * 0.8f) : 0.9f;
   for (int y = 0; y < 64; y++)
     for (int x = 0; x < 64; x++) {
       uint8_t c = gRing.cov[y * 64 + x];
       if (!c) continue;
       float t = gRing.t16[y * 64 + x] / 65535.0f;
-      float hrs = t * 24.0f + 12.0f;
-      int m = ((int)(hrs * 60.0f)) % (24 * 60);
-      int si = sch.segmentAt(m);
-      RGB col = si >= 0 ? sch.segments[si].color : RGB(60, 60, 60);
-      float k = (si == curSeg) ? 1.0f : 0.38f;
-      if (ringing) k = pulse;
-      fb.blend(x, y, scale(col, k), c / 255.0f);
+      float minute = fmodf(t * 1440.0f + 720.0f, 1440.0f);
+      fb.blend(x, y, scale(ringColorAt(sch, minute), ringK), c / 255.0f);
     }
 
-  // ---- hour ticks (inside the ring)
-  for (int h = 0; h < 24; h++) {
-    float x, y;
-    bool major = (h % 6 == 0);
-    ringPoint(hourToT((float)h), 2.0f, x, y);
-    fb.blend((int)floorf(x), (int)floorf(y), RGB(110, 110, 110), major ? 1.0f : 0.6f);
-    if (major) {
-      ringPoint(hourToT((float)h), 3.0f, x, y);
-      fb.blend((int)floorf(x), (int)floorf(y), RGB(110, 110, 110), 0.8f);
-    }
-  }
 
-  // ---- sunrise / sunset: a gold half-sun resting on the inside of the ring
-  auto sunMark = [&](int minuteOfDay) {
-    float t = hourToT(minuteOfDay / 60.0f);
-    float cx, cy;
-    ringPoint(t, 2.3f, cx, cy);             // sits on the ring's inner edge
-    fb.disc(cx, cy, 1.8f, RGB(255, 185, 20));
-    fb.disc(cx, cy, 0.8f, RGB(255, 240, 150));
-  };
-  sunMark(sch.sunriseMin);
-  sunMark(sch.sunsetMin);
 
-  // ---- hour labels: schedule boundaries + noon
-  // Each label sits on the whole-hour tick at or before its colour change,
-  // so a change that falls mid-hour (sunset at 5:39) visibly comes after
-  // its "5" label.
-  // If that spot would cover other text (the date line in summer, say), the
-  // label slides along the ring to the nearest clear spot.
+  // ---- foreground: weather, date and hour labels, each with a black outline
+  static Framebuffer layer;
+  // Weather: the icon with today's high and low stacked beside it, the
+  // pair centred across the face.
+  char hiTxt[8] = "", loTxt[8] = "";
+  tempText(hiTxt, sizeof(hiTxt), st.tempHigh);
+  tempText(loTxt, sizeof(loTxt), st.tempLow);
+  const int colW = 4 + (textWidth(hiTxt) > textWidth(loTxt) ? textWidth(hiTxt) : textWidth(loTxt));
+  const int wxBlock = 32 - (18 + 3 + colW) / 2;
+  // Two arrangements. Normally the weather sits in the upper part of the face
+  // and the date in the lower part, spread evenly around the hands' centre.
+  // When something takes the bottom (the ringing alarm's icon, the menorah,
+  // the birthday age) everything moves up: the weather to the top and the
+  // date just under the centre, leaving the bottom clear for it.
+  const bool bottomArt = ringing || season == Season::Hanukkah || (season == Season::Birthday && st.birthYear > 0);
+  const int iconX = wxBlock, iconY = bottomArt ? 10 : 13;  // weather icon, 18 x 18
+  // rows 2-9: the themes' garlands (and the current hour's number, midday)
+  const int tempY = iconY + 1;
+  const int dateY = bottomArt ? 37 : 47;
+  // what's on the face; the hour numbers stay clear of boxes 3 and up
   struct Box { int x0, y0, x1, y1; };
-  static const Box kBusy[] = {
-    {4, 47, 60, 53},   // day / date / time line
-    {9, 40, 56, 46},   // low and high numbers
-    {9, 31, 55, 38},   // temperature bar and its pointer
-    {9, 9, 30, 30},    // weather icon
-    {30, 12, 54, 23},  // current temperature (two digits + degree sign)
-  };
-  auto clear = [&](float cx, float cy, int w) {
-    int x0 = (int)floorf(cx - w / 2.0f + 0.5f), y0 = (int)floorf(cy - 2.5f + 0.5f);
-    for (const Box &b : kBusy)
-      if (x0 <= b.x1 && x0 + w - 1 >= b.x0 && y0 <= b.y1 && y0 + 4 >= b.y0) return false;
-    return true;
-  };
-  auto label = [&](int minuteOfDay, RGB col) {
-    int hour24 = minuteOfDay / 60;
-    int h12 = hour24 % 12;
-    if (h12 == 0) h12 = 12;
-    char buf[4];
-    snprintf(buf, sizeof(buf), "%d", h12);
-    int w = textWidth(buf);
-    float x, y;
-    for (int step = 0; step <= 30; step++) {  // try 0, -0.1 h, +0.1 h, -0.2 h ... up to 1.5 h away
-      float off = (step % 2 ? -1.0f : 1.0f) * ((step + 1) / 2) * 0.1f;
-      ringPoint(hourToT(hour24 + off), 5.0f, x, y);
-      if (clear(x, y, w)) break;
-      if (step == 30) ringPoint(hourToT((float)hour24), 5.0f, x, y);
-    }
-    drawTextCentered(fb, x, y, buf, col);
-  };
-  label(sch.wakeMin, sch.colors[SEG_MORNING]);
-  label(sch.sunsetMin, sch.colors[SEG_EVENING]);
-  label(sch.bedMin, sch.colors[SEG_SLEEP]);
-  label(12 * 60, RGB(150, 150, 150));
+  Box busy[7] = {};
+  int nBusy = 0;
+  busy[nBusy++] = {iconX, iconY, iconX + 18, iconY + 18};
+  busy[nBusy++] = {iconX + 21, tempY + 1, iconX + 21 + colW, tempY + 15};  // high and low
+  busy[nBusy++] = {14, dateY, 50, dateY + 5};
+  int alarmX = 32, alarmY = 54;              // themed alarm icon, bottom middle
+  if (ringing) busy[nBusy++] = {alarmX - 9, alarmY - 8, alarmX + 9, alarmY + 7};
+  // themes with something fixed at the bottom (the menorah, the birthday age)
+  else if (season == Season::Hanukkah || (season == Season::Birthday && st.birthYear > 0))
+    busy[nBusy++] = {18, 46, 46, 60};
 
-  // ---- current-time pointer: a bright white bar cutting across the black
-  // frame and the ring, ending in an inward arrow head.
-  if (st.timeValid) {
-    float t = hourToT(nowHours);
-    float ox, oy, ix, iy, lx, ly, rx, ry, tx, ty;
-    const RGB white(255, 255, 255);
-    ringPoint(t, -1.5f, ox, oy);           // outer frame pixel (row 0)
-    ringPoint(t, 2.2f, ix, iy);            // just inside the ring
-    fb.line(ox, oy, ix, iy, 2.6f, white);  // ~3 px wide bar
-    ringPoint(t - 0.016f, 1.6f, lx, ly);   // arrow head base
-    ringPoint(t + 0.016f, 1.6f, rx, ry);
-    ringPoint(t, 6.2f, tx, ty);            // arrow tip
-    fb.triangle(lx, ly, rx, ry, tx, ty, white);
-  }
-
-  // ---- top-left: weather icon, or alarm bell / mic while ringing
-  const int iconX = 11, iconY = 11;
-  bool dark = darkSky;
-  if (st.alarm == AlarmPhase::Ringing) drawBell(fb, iconX, iconY, st.millis);
-  else if (st.alarm == AlarmPhase::Listening) drawMic(fb, iconX, iconY, st.micLevel);
-  else if (st.weatherValid) drawWeatherIcon(fb, iconX, iconY, st, dark);
-
+  // weather icon
   if (st.weatherValid) {
-    char buf[8];
-    // ---- top-right: current temperature, big
-    snprintf(buf, sizeof(buf), "%d", (int)lroundf(st.tempNow));
-    RGB tc = tempColor(st.tempNow);
-    int w = textWidth(buf, 2);
-    int right = (w > 16) ? 54 : 51;   // 3-digit temps shift right, clear of the icon
-    int x = right - w;
-    drawText(fb, x, 13, buf, tc, 2);
-    drawText(fb, x + w + 1, 13, "*", tc);  // degree sign
-
-    // ---- middle: low..high bar with pointer
-    const int barX0 = 11, barX1 = 52, barY = 37;
-    float lo = st.tempLow, hi = st.tempHigh;
-    if (hi - lo < 1) hi = lo + 1;
-    for (int bx = barX0; bx <= barX1; bx++) {
-      float f = lo + (hi - lo) * (bx - barX0) / (float)(barX1 - barX0);
-      RGB c = tempColor(f);
-      fb.set(bx, barY, c);
-      fb.set(bx, barY + 1, scale(c, 0.55f));
-    }
-    float u = (st.tempNow - lo) / (hi - lo);
-    if (u < 0) u = 0;
-    if (u > 1) u = 1;
-    float px = barX0 + u * (barX1 - barX0) + 0.5f;
-    fb.triangle(px - 2.6f, barY - 5.0f, px + 2.6f, barY - 5.0f, px, barY - 0.4f, RGB(255, 255, 255));
-    fb.vline((int)floorf(px), barY - 1, 4, RGB(255, 255, 255));
-
-    snprintf(buf, sizeof(buf), "%d", (int)lroundf(st.tempLow));
-    drawText(fb, barX0, barY + 4, buf, tempColor(st.tempLow));
-    snprintf(buf, sizeof(buf), "%d", (int)lroundf(st.tempHigh));
-    drawText(fb, barX1 + 1 - textWidth(buf), barY + 4, buf, tempColor(st.tempHigh));
+    layer.clear();
+    drawWeatherIcon(layer, iconX, iconY, st, darkSky);
+    overlayOutlined(fb, layer, 0.6f);
   }
 
-  // ---- lightning: wash the whole panel toward blue-white
+  layer.clear();
+  if (st.weatherValid) {
+    // today's high and low beside the icon: warm up-arrow over cool down-arrow
+    const RGB up(255, 150, 70), down(90, 170, 255);
+    int cx = iconX + 21, hy = iconY + 3, ly = iconY + 10;
+    layer.set(cx + 1, hy + 1, up); layer.hline(cx, hy + 2, 3, up);
+    drawText(layer, cx + 4, hy, hiTxt, tempColor(st.tempHigh));
+    layer.hline(cx, ly + 2, 3, down); layer.set(cx + 1, ly + 3, down);
+    drawText(layer, cx + 4, ly, loTxt, tempColor(st.tempLow));
+  }
+
+  if (st.timeValid) {
+    // day and date
+    static const char *kDays[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+    char date[8];
+    snprintf(date, sizeof(date), "%d/%d", st.month, st.day);
+    const char *dayName = kDays[(st.weekday % 7 + 7) % 7];
+    int dw = textWidth(dayName) + 4 + textWidth(date);
+    int dx = 32 - dw / 2;
+    dx = drawText(layer, dx, dateY, dayName, RGB(255, 175, 70)) - 1 + 4;
+    drawText(layer, dx, dateY, date, RGB(185, 185, 200));
+
+    // the current hour's number (1-12) on the ring, in place of its mark,
+    // tinted like the 24-hour hand with the colour of this part of the day
+    {
+      int h = st.hour;
+      char lb[4];
+      hourLabel(h, lb, sizeof(lb));
+      float x, y;
+      numPoint(h, x, y);
+      // the ringing alarm icon, the menorah and the birthday age sit over the
+      // bottom of the ring: leave the number out if one would cover it
+      bool covered = false;
+      for (int b = 3; b < nBusy; b++)
+        if (x + 3 > busy[b].x0 && x - 3 < busy[b].x1 && y + 3 > busy[b].y0 && y - 3 < busy[b].y1) covered = true;
+      int si = sch.segmentAt((st.hour * 60 + st.minute) % 1440);
+      RGB seg = si >= 0 ? sch.segments[si].color : RGB(200, 200, 200);
+      if (!covered) drawTextCentered(layer, x, y, lb, mix(seg, RGB(255, 255, 255), 0.35f));
+    }
+  }
+  overlayOutlined(fb, layer);
+
+  // ---- analog hands, from the centre of the ring
+  //  * 24-hour hand: points at now on the ring (noon up, midnight down), its
+  //    tip just inside the ring, tinted with the colour of the part of the day
+  //  * minute hand: an ordinary minute hand (0 at the top), thinner and white
+  // Both antialiased, drawn on top of the weather, date and hour number with
+  // a dark outline that cuts them cleanly out of whatever they cross (under
+  // the weather they were lost behind the cloud).
+  if (st.timeValid) {
+    const float cx = 32.0f, cy = 32.0f;
+    float sec = st.second + st.msOfSecond / 1000.0f;
+    float minutes = st.minute + sec / 60.0f;
+    float hours = st.hour + minutes / 60.0f;
+    float tipX, tipY;
+    ringPoint(hourToT(hours), 9.5f, tipX, tipY);  // direction to now on the ring
+    // a short tail behind the centre, like a real hand
+    float dx = tipX - cx, dy = tipY - cy, len = sqrtf(dx * dx + dy * dy);
+    float ux = dx / len, uy = dy / len;
+    // short hour hand, long minute hand, as on an ordinary clock (the hour
+    // hand still aims at its true spot on the rounded-square ring)
+    const float hLen = 13.0f;
+    tipX = cx + ux * hLen;
+    tipY = cy + uy * hLen;
+    float ma = minutes / 60.0f * 2 * kPi;
+    float mx = sinf(ma), my = -cosf(ma);
+    const float mLen = 22.0f;  // reaches nearly to the ring
+    int si = sch.segmentAt(((int)(hours * 60)) % 1440);
+    RGB seg = si >= 0 ? sch.segments[si].color : RGB(200, 200, 200);
+    RGB hourCol = mix(seg, RGB(255, 255, 255), 0.35f);
+    RGB minCol(240, 242, 250);
+    // outlines first
+    fb.line(cx - ux * 3, cy - uy * 3, tipX, tipY, 4.4f, RGB(0, 0, 0), 0.75f);
+    fb.line(cx - mx * 3, cy - my * 3, cx + mx * mLen, cy + my * mLen, 3.4f, RGB(0, 0, 0), 0.75f);
+    // 24-hour hand (under the minute hand)
+    fb.line(cx - ux * 3, cy - uy * 3, tipX, tipY, 2.4f, hourCol);
+    // minute hand
+    fb.line(cx - mx * 3, cy - my * 3, cx + mx * mLen, cy + my * mLen, 1.4f, minCol);
+    // hub
+    fb.disc(cx, cy, 2.3f, RGB(0, 0, 0), 0.8f);
+    fb.disc(cx, cy, 1.5f, hourCol);
+  }
+
+  // ---- alarm: a themed icon shaking at the bottom, with the mic level under it
+  if (ringing) {
+    layer.clear();
+    drawAlarmIcon(layer, season, alarmX, alarmY, st.millis, st.birthYear ? st.year - st.birthYear : 0);
+    if (st.alarm == AlarmPhase::Listening || st.micLevel > 0.02f) {
+      int lw = (int)lroundf(fminf(1.0f, st.micLevel) * 16);
+      layer.hline(alarmX - 8, alarmY + 7, 16, RGB(25, 60, 35));   // row 61, just inside the ring
+      layer.hline(alarmX - 8, alarmY + 7, lw, RGB(40, 230, 90));
+    }
+    overlayOutlined(fb, layer, 0.7f);
+  }
+
+  // ---- lightning on thunder mornings: wash the panel toward blue-white
   if (st.flash > 0.02f) {
     float a = st.flash * 0.75f;
     for (int y = 0; y < 64; y++)
       for (int x = 0; x < 64; x++) fb.blend(x, y, RGB(210, 225, 255), a * (fb.get(x, y) == RGB() ? 0.55f : 0.35f));
-  }
-
-  // ---- bottom line: day, date and time, e.g. "SUN 12/20 12:30"
-  if (st.timeValid) {
-    static const char *kDays[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
-    char date[8], time[8];
-    int h12 = st.hour % 12;
-    if (h12 == 0) h12 = 12;
-    snprintf(date, sizeof(date), "%d/%d", st.month, st.day);
-    snprintf(time, sizeof(time), "%d:%02d", h12, st.minute);
-    const char *dayName = kDays[(st.weekday % 7 + 7) % 7];
-    const int gap = 3;
-    int w = textWidth(dayName) + gap + textWidth(date) + gap + textWidth(time);
-    int x = 32 - w / 2;
-    const int y = 48;
-    RGB timeCol = curSeg >= 0 ? mix(sch.segments[curSeg].color, RGB(255, 255, 255), 0.6f) : RGB(200, 200, 200);
-    x = drawText(fb, x, y, dayName, RGB(255, 175, 70)) - 1 + gap;
-    x = drawText(fb, x, y, date, RGB(185, 185, 200)) - 1 + gap;
-    drawText(fb, x, y, time, timeCol);
   }
 }
 
@@ -622,12 +685,6 @@ void renderClock(Framebuffer &fb, const ClockState &st, const Schedule &base) {
 // the week's, high. Today's row is highlighted.
 // Temperature as text for the narrow forecast columns: 100-199 use a
 // 1-pixel "1" so triple digits fit the same space as two.
-static void tempText(char *buf, size_t n, float f) {
-  int v = (int)lroundf(f);
-  if (v >= 100 && v < 200) snprintf(buf, n, "|%02d", v - 100);
-  else snprintf(buf, n, "%d", v);
-}
-
 void renderForecast(Framebuffer &fb, const ClockState &st) {
   fb.clear();
   if (st.forecastDays <= 0) return;
@@ -639,16 +696,22 @@ void renderForecast(Framebuffer &fb, const ClockState &st) {
     wkHi = fmaxf(wkHi, st.forecast[i].high);
   }
   if (wkHi - wkLo < 1) wkHi = wkLo + 1;
-  const int barX0 = 32, barX1 = 48;  // leaves room for triple-digit highs
+  bool wideLow = false;
+  for (int i = 0; i < n; i++) wideLow |= lroundf(st.forecast[i].low) >= 100;
+  // leaves room for triple-digit highs; a (rare) triple-digit low shifts the bar right
+  const int barX0 = wideLow ? 34 : 32, barX1 = 48;
   for (int i = 0; i < n; i++) {
     const ForecastDay &d = st.forecast[i];
     int y0 = 1 + i * 9;
-    if (i == 0) fb.fillRect(0, y0 - 1, 64, 9, RGB(45, 45, 70));  // today
     char buf[8];
-    drawText(fb, 1, y0 + 2, kDays[(d.weekday % 7 + 7) % 7], i == 0 ? RGB(255, 190, 90) : RGB(220, 140, 60));
+    const char *dn = kDays[(d.weekday % 7 + 7) % 7];
+    RGB dc = i == 0 ? RGB(255, 200, 100) : RGB(220, 140, 60);
+    drawText(fb, 1, y0 + 2, dn, dc);
+    if (i == 0) fb.hline(1, y0 + 8, textWidth(dn), dc);  // today, at the top: underlined
     drawMiniIcon(fb, 13, y0, d.sky);
     tempText(buf, sizeof(buf), d.low);
-    drawText(fb, 30 - textWidth(buf), y0 + 2, buf, tempColor(d.low));
+    int lx = (wideLow ? 32 : 30) - textWidth(buf);
+    drawText(fb, lx, y0 + 2, buf, tempColor(d.low));
     // weekly range bar: dim track, coloured span for this day
     fb.hline(barX0, y0 + 4, barX1 - barX0 + 1, RGB(35, 35, 45));
     int a = barX0 + (int)lroundf((d.low - wkLo) / (wkHi - wkLo) * (barX1 - barX0));
@@ -666,31 +729,63 @@ void renderForecast(Framebuffer &fb, const ClockState &st) {
   }
 }
 
-float forecastSlide(const ClockState &st, const Schedule &sch) {
+// The clock and the forecast are stacked on one tall strip, with a short
+// panel between them showing the current temperature: clock (rows 0-63),
+// temperature (kGapH rows), forecast. Every minute from :30 to :45 the strip
+// scrolls smoothly up to the forecast, the temperature passing through the
+// middle on the way, and back down the same way.
+namespace {
+const int kGapH = 24;
+const float kScrollS = 1.6f;  // the whole scroll, one way
+float easeInOut(float p) { return p < 0.5f ? 4 * p * p * p : 1 - powf(-2 * p + 2, 3) / 2; }
+// strip position (rows scrolled) u seconds into the trip
+float stripPos(float u) {
+  if (u <= 0) return 0;
+  if (u >= kScrollS) return 64 + kGapH;
+  return easeInOut(u / kScrollS) * (64 + kGapH);
+}
+float forecastPos(const ClockState &st, const Schedule &sch) {
   if (!st.timeValid || st.forecastDays <= 0 || st.alarm != AlarmPhase::Off) return 0;
   if (sch.isNight(st.hour * 60 + st.minute)) return 0;
-  const float kShowAt = 30, kShowFor = 15, kSlide = 0.7f;  // seconds
+  const float kShowAt = 30, kShowFor = 15;  // seconds
   float s = st.second + st.msOfSecond / 1000.0f;
   if (s < kShowAt || s >= kShowAt + kShowFor) return 0;
-  float in = (s - kShowAt) / kSlide, out = (kShowAt + kShowFor - s) / kSlide;
-  float p = fminf(1.0f, fminf(in, out));
-  return p < 0 ? 0 : p;
+  return fminf(stripPos(s - kShowAt), stripPos(kShowAt + kShowFor - s));
+}
+
+void renderNowTemp(Framebuffer &fb, const ClockState &st) {
+  fb.clear();
+  if (!st.weatherValid) return;
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d", (int)lroundf(st.tempNow));
+  RGB tc = tempColor(st.tempNow);
+  int w = textWidth(buf, 2) + 1 + textWidth("*");
+  int x = 32 - w / 2, y = (kGapH - 10) / 2;
+  x = drawText(fb, x, y, buf, tc, 2);
+  drawText(fb, x - 1, y, "*", tc);
+}
+}  // namespace
+
+float forecastSlide(const ClockState &st, const Schedule &sch) {
+  return forecastPos(st, sch) / (64.0f + kGapH);
 }
 
 void renderScreen(Framebuffer &fb, const ClockState &st, const Schedule &sch) {
-  float p = forecastSlide(st, sch);
-  if (p <= 0) { renderClock(fb, st, sch); return; }
-  if (p >= 1) { renderForecast(fb, st); return; }
-  static Framebuffer clockFb, fcFb;
-  renderClock(clockFb, st, sch);
-  renderForecast(fcFb, st);
-  float e = p < 0.5f ? 4 * p * p * p : 1 - powf(-2 * p + 2, 3) / 2;  // ease in-out
-  int off = (int)lroundf(e * 64);
-  for (int y = 0; y < 64; y++)
+  float pos = forecastPos(st, sch);
+  if (pos <= 0) { renderClock(fb, st, sch); return; }
+  if (pos >= 64 + kGapH) { renderForecast(fb, st); return; }
+  static Framebuffer clockFb, nowFb, fcFb;
+  int off = (int)lroundf(pos);
+  if (off < 64) renderClock(clockFb, st, sch);
+  renderNowTemp(nowFb, st);
+  if (off + 64 > 64 + kGapH) renderForecast(fcFb, st);
+  for (int y = 0; y < 64; y++) {
+    int sy = y + off;
     for (int x = 0; x < 64; x++) {
-      int sx = x + off;
-      fb.set(x, y, sx < 64 ? clockFb.get(sx, y) : fcFb.get(sx - 64, y));
+      RGB c = sy < 64 ? clockFb.get(x, sy) : sy < 64 + kGapH ? nowFb.get(x, sy - 64) : fcFb.get(x, sy - 64 - kGapH);
+      fb.set(x, y, c);
     }
+  }
 }
 
 }  // namespace cc

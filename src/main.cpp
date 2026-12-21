@@ -2,12 +2,13 @@
 // RGB Matrix HUB75 S3 with a 64x64 panel.
 //
 //  * 24-hour ring shows your day (sleep / get up / day / evening from sunset)
-//    + "now" pointer
-//  * San Antonio temperature, today's low..high bar and a weather icon
+//    with soft colour blends and a breathing "now" line
+//  * San Antonio temperature, today's high and low, and a weather icon
 //  * Full brightness 7:00-23:00, dim at night (wheel press = bright for 30 s)
-//  * 7:00 alarm: a different melody every day, thunder intro on rainy days.
-//    Speak for about a second in a pause between phrases, or press the wheel,
-//    to turn it off.
+//  * 7:00 alarm: on holidays (and your birthday) a themed song with a shaking
+//    themed icon; other days warm ambient music that plays continuously
+//    while an echo canceller lets the mics hear you over it. Say "okay, I'm
+//    up", or press the wheel, to turn it off.
 //  * Time from the internet (NTP), kept in the PCF85063 RTC for outages.
 //  * Holiday themes (Christmas snow, Halloween bats, fireworks...) behind the face.
 //  * 7-day forecast slides in for 15 s every minute while awake (7 am-11 pm).
@@ -23,11 +24,23 @@
 
 #include "board_pins.h"
 #include "secrets.h"
+// Birthday for the birthday theme, set in secrets.h (kept out of git).
+// 0 = not set. BIRTH_YEAR 0 = don't show the age.
+#ifndef BIRTH_MONTH
+#define BIRTH_MONTH 0
+#endif
+#ifndef BIRTH_DAY
+#define BIRTH_DAY 0
+#endif
+#ifndef BIRTH_YEAR
+#define BIRTH_YEAR 0
+#endif
 #include "Board.h"
 #include "Rtc.h"
 #include "Weather.h"
 #include "AlarmAudio.h"
 #include "ClockFace.h"
+#include "Seasons.h"
 #include "Schedule.h"
 
 static const char *kTimeZone = "CST6CDT,M3.2.0,M11.1.0";  // US Central, automatic DST
@@ -46,6 +59,7 @@ static bool timeKnown = false;
 static int lastAlarmDay = -1;                   // tm_yday the alarm last fired
 static uint32_t peekUntilMs = 0;
 static uint8_t lastKeys = 0, lastBrightness = 0;
+const uint32_t kKeySettleMs = 60;  // a wheel reading must hold this long to count
 static TaskHandle_t weatherTaskHandle = nullptr;
 
 // ---- theme test mode: every holiday theme for 4 s by day, then 4 s by night
@@ -77,8 +91,17 @@ static void setTestMode(bool on) {
 }
 
 static void printHelp() {
-  Serial.println("[Help] serial commands: t = theme test on/off, a = ring alarm now, s = stop alarm,");
-  Serial.println("[Help]                  m = memory now, h = this help. Hold the wheel 2 s = theme test.");
+  Serial.println("[Help] serial commands: t = theme test on/off, a = ring alarm now (today's music),");
+  Serial.println("[Help]   g = ring with the ambient music, j = ring with the next theme's song,");
+  Serial.println("[Help]   s = stop alarm, m = memory now, r = record an audio test (use tools/capture_audio.py),");
+  Serial.println("[Help]   v = speaker test (loudest clean level per frequency), k = audio clock check (plays an A 440),");
+  Serial.println("[Help]   h = this help.");
+  Serial.println("[Help]   Hold the wheel 2 s = theme test.");
+}
+
+// Ring with the music for that date: its theme's song, or the ambient music.
+static void startAlarm(int y, int m, int d, bool rainy) {
+  alarm_audio::start(y, m, d, rainy, cc::seasonFor(y, m, d, BIRTH_MONTH, BIRTH_DAY));
 }
 
 static void onNtpSync(struct timeval *) { ntpSynced = true; }
@@ -203,10 +226,40 @@ void loop() {
     if (c == 't' || c == 'T') setTestMode(!testMode);
     else if (c == 'a' || c == 'A') {
       Serial.println("[Alarm] test ring (say something in a pause, or press the wheel, to stop it)");
-      if (haveTime) alarm_audio::start(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, rainyToday());
-      else alarm_audio::start(2026, 1, 1, false);
+      if (haveTime) startAlarm(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, rainyToday());
+      else startAlarm(2026, 1, 1, false);
+    }
+    else if (c == 'g' || c == 'G') {
+      Serial.println("[Alarm] test ring with the ambient music (talk over it to stop it)");
+      alarm_audio::start(haveTime ? t.tm_year + 1900 : 2026, haveTime ? t.tm_mon + 1 : 1, haveTime ? t.tm_mday : 2,
+                         haveTime && rainyToday(), cc::Season::None);
+    }
+    else if (c == 'j' || c == 'J') {
+      static int nextTheme = 0;
+      cc::Season se = (cc::Season)(nextTheme % ((int)cc::Season::Count - 1) + 1);
+      nextTheme++;
+      Serial.printf("[Alarm] test ring with the %s song\n", cc::seasonName(se));
+      alarm_audio::start(haveTime ? t.tm_year + 1900 : 2026, haveTime ? t.tm_mon + 1 : 1, haveTime ? t.tm_mday : 2,
+                         false, se);
     }
     else if (c == 's' || c == 'S') { alarm_audio::stop(); Serial.println("[Alarm] stopped (serial)"); }
+    else if (c == 'r' || c == 'R') {
+      // optional theme name after the r, e.g. "r newyear" (default: Christmas)
+      char name[24] = {0};
+      int n = 0;
+      uint32_t t0 = millis();
+      while (millis() - t0 < 50 && n < 23) {
+        if (!Serial.available()) continue;
+        int ch = Serial.read();
+        if (ch == '\n' || ch == '\r') break;
+        if (ch != ' ') name[n++] = (char)ch;
+      }
+      cc::Season se = n ? cc::seasonFromName(name) : cc::Season::Christmas;
+      if (n && se == cc::Season::None) Serial.printf("[Capture] unknown theme '%s', using christmas\n", name);
+      alarm_audio::startCapture(se, haveTime ? t.tm_year + 1900 : 2026, haveTime ? t.tm_mon + 1 : 12, haveTime ? t.tm_mday : 25);
+    }
+    else if (c == 'v' || c == 'V') alarm_audio::startSpeakerTest();
+    else if (c == 'k' || c == 'K') alarm_audio::startRateTest();
     else if (c == 'm' || c == 'M') logMemory();
     else if (c == 'h' || c == 'H' || c == '?') printHelp();
   }
@@ -215,13 +268,33 @@ void loop() {
   //      holding it 2 s starts/stops the theme test
   static uint32_t keyDownMs = 0;
   static bool longDone = false;
-  uint8_t keys = board::readKeys();
+  // Debounce: a reading only counts once it has stayed the same for
+  // kKeySettleMs. A blip (contact bounce, the wheel jostled by the speaker,
+  // a bad I2C read) turned the alarm off once with nobody touching it.
+  static uint8_t rawKeys = 0, blipKeys = 0;
+  static uint32_t rawSinceMs = 0, blips = 0, lastBlipLog = 0;
+  uint8_t raw = board::readKeys();
+  if (raw != rawKeys) {
+    if (rawKeys && ms - rawSinceMs < kKeySettleMs) { blips++; blipKeys |= rawKeys; }
+    rawKeys = raw;
+    rawSinceMs = ms;
+  }
+  static uint32_t reportedBad = 0;
+  if ((blips || board::badKeyReads != reportedBad) && ms - lastBlipLog > 10000) {
+    Serial.printf("[Keys] ignored %lu short blip(s) on the wheel (keys 0x%x), %lu corrupt read(s)\n",
+                  (unsigned long)blips, blipKeys, (unsigned long)(board::badKeyReads - reportedBad));
+    reportedBad = board::badKeyReads;
+    blips = 0;
+    blipKeys = 0;
+    lastBlipLog = ms;
+  }
+  uint8_t keys = (ms - rawSinceMs >= kKeySettleMs) ? rawKeys : lastKeys;
   if (keys && !lastKeys) {
     keyDownMs = ms;
     longDone = false;
     if (alarm_audio::active()) {
       alarm_audio::stop();
-      Serial.println("[Alarm] off (wheel)");
+      Serial.printf("[Alarm] off (wheel, keys 0x%x)\n", keys);
     } else {
       peekUntilMs = ms + kNightPeekMs;
     }
@@ -235,7 +308,7 @@ void loop() {
   // ---- alarm at wake time
   if (haveTime && schedule.alarmOnDay[t.tm_wday] && nowMin == schedule.wakeMin && lastAlarmDay != t.tm_yday) {
     lastAlarmDay = t.tm_yday;
-    alarm_audio::start(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, rainyToday());
+    startAlarm(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, rainyToday());
   }
 
   // ---- draw
@@ -269,6 +342,7 @@ void loop() {
         st.forecast[i] = {d.weekday, d.low, d.high, cc::skyFromWmo(d.wmo, d.precipChance)};
       }
     }
+    st.birthMonth = BIRTH_MONTH; st.birthDay = BIRTH_DAY; st.birthYear = BIRTH_YEAR;
     st.alarm = alarm_audio::phase();
     st.micLevel = alarm_audio::micLevel();
     st.flash = alarm_audio::flash();
@@ -289,6 +363,7 @@ void loop() {
         st.skyOverride = stepNow % 2;     // 0 day, 1 night
         st.forecastDays = 0;              // keep the forecast screen out of the way
         if (se == cc::Season::Hanukkah) { st.year = 2026; st.month = 12; st.day = 8; st.hour = 20; }  // 5th night
+        if (se == cc::Season::Birthday && !st.birthYear) st.birthYear = st.year - 30;  // show an age in the test
         if (stepNow != testStep) {
           if (testStep >= 0 && tFrames)
             Serial.printf("[Test]   draw %.1f ms avg, worst %.1f ms over %lu frames\n", tDraw / 1000.0f / tFrames,

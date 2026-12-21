@@ -81,10 +81,12 @@ inline Schedule defaultSchedule() {
   s.nightBrightness = 12;  // raise if too dark to read at night
   s.fallbackSunriseMin = 7 * 60 + 20;
   s.fallbackSunsetMin = 18 * 60;
-  s.colors[SEG_SLEEP] = RGB(90, 40, 220);     // indigo
-  s.colors[SEG_MORNING] = RGB(255, 140, 0);   // orange
-  s.colors[SEG_DAY] = RGB(0, 170, 255);       // sky blue
-  s.colors[SEG_EVENING] = RGB(255, 50, 150);  // pink
+  // similar perceived brightness so every part of the ring reads equally well;
+  // the colours never change at night, the whole panel just dims
+  s.colors[SEG_SLEEP] = RGB(125, 100, 255);   // periwinkle
+  s.colors[SEG_MORNING] = RGB(245, 145, 25);  // amber
+  s.colors[SEG_DAY] = RGB(35, 175, 255);      // sky blue
+  s.colors[SEG_EVENING] = RGB(255, 85, 175);  // pink
   s.numSegments = SEG_COUNT;
   s.applySun(0, 0);
   return s;
