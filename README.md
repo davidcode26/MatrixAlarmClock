@@ -379,3 +379,17 @@ docs/                      demo video and pictures for this README
   in the board's 8 MB PSRAM, so the alarm adds little to the main memory.
 - The narration in the demo video was made with the open-source Kokoro
   text-to-speech model.
+
+## License
+
+Copyright 2026 David Donley
+
+Licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE)). You
+may use, change and share this code, including commercially, as long as you
+keep the license and copyright notice and note any changes you make. It comes
+with no warranty.
+
+The holiday songs are traditional, public-domain melodies (and a few original
+pieces) arranged for this project. Libraries such as the HUB75 DMA driver,
+esp-dsp and the Arduino core are downloaded by PlatformIO under their own
+licenses.
